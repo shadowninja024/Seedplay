@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SeedPlay VPS installer — idempotent. Safe to re-run for updates.
-# Installs ALL required tools in one go (git, curl, Node 20, cloudflared,
+# Installs ALL required tools in one go (git, curl, Node 22, cloudflared,
 # Tailscale) — never assumes the VPS already has anything.
 # Preserves config and downloads. Touches only seedplay/tailscale services.
 set -euo pipefail
@@ -22,17 +22,17 @@ fi
 command -v git  >/dev/null || { echo "git is required."; exit 1; }
 command -v curl >/dev/null || { echo "curl is required."; exit 1; }
 
-# Node.js 18+ required — install Node 20 LTS automatically on Debian/Ubuntu.
+# Node.js 22+ required (WebTorrent 3 needs >=22) — install Node 22 LTS automatically.
 node_major() { node -v 2>/dev/null | sed -E 's/^v([0-9]+).*/\1/'; }
-if ! command -v node >/dev/null || [ "$(node_major)" -lt 18 ] 2>/dev/null; then
+if ! command -v node >/dev/null || [ "$(node_major)" -lt 22 ] 2>/dev/null; then
   if command -v apt-get >/dev/null; then
-    echo "Installing Node.js 20 LTS..."
+    echo "Installing/upgrading Node.js 22 LTS (WebTorrent 3 requires Node >=22)..."
     apt-get update -qq
     apt-get install -y -qq curl ca-certificates gnupg >/dev/null
-    curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+    curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
     apt-get install -y nodejs
   else
-    echo "Node.js 18+ is required and apt-get was not found. Install Node first: https://nodejs.org"; exit 1
+    echo "Node.js 22+ is required and apt-get was not found. Install Node 22 first: https://nodejs.org"; exit 1
   fi
 fi
 echo "Node $(node -v), npm $(npm -v)"
@@ -134,38 +134,68 @@ fi
 # and userspace mode works with or without it.
 PERM_URL=""
 TS_LOGIN_NEEDED=""
+TS_STATE="unknown"
 setup_tailscale() {
   if ! command -v tailscale >/dev/null; then
     echo "Installing Tailscale..."
     if ! curl -fsSL https://tailscale.com/install.sh | sh; then
       echo "WARNING: Tailscale install failed. Continuing with quick tunnel only."
+      TS_STATE="install-failed"
       return 0
     fi
   fi
-  # Always write the userspace-networking override (no TUN device needed).
-  mkdir -p /etc/systemd/system/tailscaled.service.d
-  cat > /etc/systemd/system/tailscaled.service.d/override.conf <<'OVERRIDE'
+  # Userspace-networking override (no TUN device needed). Only restart
+  # tailscaled if it is not running or the override actually changed —
+  # restarting a logged-in daemon can drop it back to NeedsLogin.
+  OVERRIDE_DIR="/etc/systemd/system/tailscaled.service.d"
+  OVERRIDE_FILE="$OVERRIDE_DIR/override.conf"
+  OVERRIDE_NEW="$(cat <<'OVERRIDE'
 [Service]
 ExecStart=
 ExecStart=/usr/sbin/tailscaled --tun=userspace-networking --state=/var/lib/tailscale/tailscaled.state --socket=/run/tailscale/tailscaled.sock --port=41641
 OVERRIDE
-  systemctl daemon-reload || true
-  systemctl reset-failed tailscaled 2>/dev/null || true
-  systemctl enable tailscaled >/dev/null 2>&1 || true
-  # Restart (not just start) so the userspace override always applies.
-  if ! systemctl restart tailscaled; then
-    echo "WARNING: tailscaled failed to start. Continuing with quick tunnel only."
-    echo "Check: journalctl -u tailscaled --no-pager -n 30 -l"
-    return 0
+)"
+  OVERRIDE_CHANGED=""
+  mkdir -p "$OVERRIDE_DIR" 2>/dev/null || true
+  if [ ! -f "$OVERRIDE_FILE" ] || [ "$(cat "$OVERRIDE_FILE" 2>/dev/null)" != "$OVERRIDE_NEW" ]; then
+    printf '%s\n' "$OVERRIDE_NEW" > "$OVERRIDE_FILE" && OVERRIDE_CHANGED=1
   fi
-  # Wait up to ~10s for the daemon socket/status to answer.
-  for i in $(seq 1 10); do
-    # Any BackendState answer (Running or NeedsLogin) means daemon is up.
-    tailscale status --json 2>/dev/null | grep -q '"BackendState"' && break
-    sleep 1
+  systemctl daemon-reload || true
+  systemctl enable tailscaled >/dev/null 2>&1 || true
+  if systemctl is-active --quiet tailscaled; then
+    if [ -n "$OVERRIDE_CHANGED" ]; then
+      echo "Tailscale override changed — restarting tailscaled..."
+      systemctl restart tailscaled || echo "WARNING: tailscaled restart failed."
+    else
+      echo "tailscaled already running — leaving it alone (keeps login)."
+    fi
+  else
+    systemctl reset-failed tailscaled 2>/dev/null || true
+    if ! systemctl start tailscaled; then
+      echo "WARNING: tailscaled failed to start. Continuing with quick tunnel only."
+      echo "Check: journalctl -u tailscaled --no-pager -n 30 -l"
+      TS_STATE="start-failed"
+      return 0
+    fi
+  fi
+  # Wait up to 30s for BackendState Running (login may take a moment to
+  # register after `tailscale up`). Poll every 2s, break early on Running.
+  STATUS_JSON=""; STATUS_ERR=""
+  ERR_FILE="$(mktemp 2>/dev/null || echo /tmp/seedplay-ts-err.$$)"
+  for i in $(seq 1 15); do
+    STATUS_JSON="$(tailscale status --json 2>"$ERR_FILE" || true)"
+    STATUS_ERR="$(head -1 "$ERR_FILE" 2>/dev/null || true)"
+    TS_STATE="$(printf '%s' "$STATUS_JSON" | sed -n 's/.*"BackendState": *"\([^"]*\)".*/\1/p' | head -1)"
+    [ -n "$TS_STATE" ] || TS_STATE="unknown"
+    [ "$TS_STATE" = "Running" ] && break
+    sleep 2
   done
-  STATUS_JSON="$(tailscale status --json 2>/dev/null || true)"
-  if ! printf '%s' "$STATUS_JSON" | grep -q '"BackendState": *"Running"'; then
+  rm -f "$ERR_FILE"
+  echo "Tailscale state: $TS_STATE"
+  if [ "$TS_STATE" != "Running" ] && [ -n "$STATUS_ERR" ]; then
+    echo "WARNING: tailscale status error: $STATUS_ERR"
+  fi
+  if [ "$TS_STATE" != "Running" ]; then
     TS_LOGIN_NEEDED=1
     return 0
   fi
@@ -203,6 +233,7 @@ echo "  -> Quick-tunnel URL; changes when the tunnel/VPS restarts."
 if [ -n "$TS_LOGIN_NEEDED" ]; then
   echo
   echo "ONE MANUAL STEP for the permanent URL: log in to Tailscale once:"
+  echo "  (diagnostic: Tailscale state: $TS_STATE — Running means logged in)"
   echo "  tailscale up"
   echo "Open the login link it prints, sign in, then re-run this installer:"
   echo "  bash $DIR/backend/install.sh"

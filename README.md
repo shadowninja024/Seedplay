@@ -1,4 +1,4 @@
-# SeedPlay v1.3.1
+# SeedPlay v1.3.2
 
 Your private torrent **download manager** — like webtor.io, but yours,
 with no ads, no speed cap and no subscription:
@@ -47,7 +47,7 @@ files you have the right to download.
 | A VPS | Ubuntu or Debian, 1 CPU / 2 GB RAM is enough. Disk space = how much you can download at once |
 | SSH access to the VPS | Root login (or a user with `sudo`) |
 
-Everything else — **git, curl, ca-certificates, gnupg, Node.js 20,
+Everything else — **git, curl, ca-certificates, gnupg, Node.js 22,
 cloudflared and Tailscale** — the installer downloads and installs
 automatically, in one go, on a fresh VPS. It never assumes any tool is
 already there. The only manual step in the whole setup is logging in to
@@ -68,7 +68,7 @@ static site from `public/`, Worker handles `/api/*`, `/file/*`,
 2. Select **`shadowninja024/Seedplay`**, branch `main`, deploy command
    `npx wrangler deploy`. Deploy.
 3. Your site is `https://seedplay.shadowninja.workers.dev` (your own
-   workers.dev subdomain). It shows the SeedPlay page with a `v1.3.1`
+   workers.dev subdomain). It shows the SeedPlay page with a `v1.3.2`
    badge. It says "Offline" until Steps B + C are done — normal.
 
 > Every push to GitHub redeploys the Worker + website automatically.
@@ -96,7 +96,7 @@ SeedPlay. Nothing needs to pre-exist on the VPS except apt itself.
 ### B3. What the installer does for you (all in one run)
 
 1. `apt-get update` + installs **git, curl, ca-certificates, gnupg**.
-2. Installs **Node.js 20 LTS** if Node is missing or older than 18.
+2. Installs/upgrades **Node.js 22 LTS** if Node is missing or older than 22 (WebTorrent 3 requires Node ≥22).
 3. Installs SeedPlay's Node dependencies (`npm install` in `backend/`).
 4. Creates the **`seedplay`** systemd service: backend on
    `127.0.0.1:8791` (localhost only), starts on boot, restarts on
@@ -157,7 +157,7 @@ curl http://127.0.0.1:8791/api/health
 ```
 
 Both services `active (running)`, health prints
-`{"ok":true,"version":"1.3.1",...}`.
+`{"ok":true,"version":"1.3.2",...}`.
 
 ## Step C — Add the two Cloudflare secrets (one time)
 
@@ -292,7 +292,7 @@ Wait 5 minutes after a lockout, or check/change the `DOWNLOAD_PIN`
 secret value in Cloudflare.
 
 **Installer / apt errors**
-The installer installs git, curl, ca-certificates, gnupg, Node.js 20,
+The installer installs git, curl, ca-certificates, gnupg, Node.js 22,
 cloudflared and Tailscale itself; it needs Debian/Ubuntu with
 `apt-get` and internet access. On other distros, install those tools
 manually first, then re-run `bash /opt/seedplay/backend/install.sh`.
@@ -364,8 +364,11 @@ gone too.
 
 ## Changelog
 
+- **v1.3.2** — 2026-12-27: Node 22 (WebTorrent 3 requirement) +
+  Tailscale login detection fix (no restart of a running tailscaled,
+  30s wait for Running, diagnostic state printed).
 - **v1.3.1** — 2026-12-27: installer installs ALL tools in one go
-  (git/curl/ca-certificates/gnupg/Node 20/cloudflared/Tailscale),
+  (git/curl/ca-certificates/gnupg/Node 22/cloudflared/Tailscale),
   Tailscale in userspace-networking mode (no TUN needed) with Funnel
   for a permanent backend URL; only manual step is Tailscale login.
 - **v1.3.0** — 2026-12-27: Cloudflare Worker serves site + proxies
