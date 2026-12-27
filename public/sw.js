@@ -1,5 +1,5 @@
 // App-shell cache only. API calls and file downloads always go to the network.
-const CACHE = 'seedplay-shell-v1.3.2';
+const CACHE = 'seedplay-shell-v1.3.3';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'icon.svg', 'manifest.webmanifest'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -11,6 +11,7 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== self.location.origin) return; // backend: network only
+  if (/^\/(api|file|zip)\//.test(url.pathname)) return; // API/downloads: never cached or intercepted
   e.respondWith(fetch(e.request).then((r) => {
     const copy = r.clone();
     caches.open(CACHE).then((c) => c.put(e.request, copy));

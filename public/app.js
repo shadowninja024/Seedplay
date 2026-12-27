@@ -33,10 +33,14 @@ async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: { ...(opts.headers || {}) } });
   let data = null; try { data = await r.json(); } catch {}
   if (!r.ok) { const e = new Error((data && data.error) || ('Server error ' + r.status));
-    e.status = r.status; throw e; }
+    e.status = r.status; e.pinRequired = !!(data && data.pinRequired); throw e; }
   return data;
 }
-function setStatus(on, text) { $('dot').className = 'dot ' + (on ? 'on' : 'off'); $('statusText').textContent = text; }
+function setStatus(on, text) {
+  const cls = 'dot ' + (on ? 'on' : 'off');
+  if ($('dot').className !== cls) $('dot').className = cls;
+  if ($('statusText').textContent !== text) $('statusText').textContent = text;
+}
 
 async function refresh() {
   try {
@@ -56,7 +60,7 @@ function startPolling() { stopPolling(); pollTimer = setInterval(() => { if (!do
 function stopPolling() { if (pollTimer) clearInterval(pollTimer); }
 
 
-// ---------- download PIN (asked only when downloading) ----------
+// ---------- PIN (asked to start a download, delete, or download files) ----------
 let pinResolve = null, pinReject = null;
 function askPin() {
   return new Promise((resolve, reject) => {
@@ -97,6 +101,16 @@ async function ensureUnlocked() {
     if (d.unlocked) return;
   } catch {}
   await askPin();
+}
+// PIN-gated API call: ask PIN first if locked, and if the Worker still
+// answers 401 pinRequired (cookie expired mid-flow), ask and retry once.
+async function gatedApi(path, opts = {}) {
+  await ensureUnlocked();
+  try { return await api(path, opts); }
+  catch (e) {
+    if (e.pinRequired || e.status === 401) { await askPin(); return api(path, opts); }
+    throw e;
+  }
 }
 async function downloadLink(hash, i) {
   await ensureUnlocked();
@@ -297,12 +311,12 @@ function actionsFor(t, state) {
   const pop = el('div', 'menuPop');
   pop.append(btn('Remove from list', '', async () => {
     if (!confirm('Remove from library? Downloaded files stay on the server.')) return;
-    try { await api(`/api/torrents/${t.hash}`, { method: 'DELETE' }); openMenu = null; refresh(); }
-    catch (e) { alert(e.message); } }));
+    try { await gatedApi(`/api/torrents/${t.hash}`, { method: 'DELETE' }); openMenu = null; refresh(); }
+    catch (e) { if (e.message !== 'cancelled') alert(e.message); } }));
   pop.append(btn('Delete + files', 'danger', async () => {
     if (!confirm('Delete this torrent AND its downloaded files from the server?')) return;
-    try { await api(`/api/torrents/${t.hash}?files=1`, { method: 'DELETE' }); openMenu = null; refresh(); }
-    catch (e) { alert(e.message); } }));
+    try { await gatedApi(`/api/torrents/${t.hash}?files=1`, { method: 'DELETE' }); openMenu = null; refresh(); }
+    catch (e) { if (e.message !== 'cancelled') alert(e.message); } }));
   menu.append(summary, pop);
   actions.append(menu);
   return actions;
@@ -336,22 +350,24 @@ function fileRow(t, f) {
 // ---------- add ----------
 async function addMagnet() {
   const v = $('magnet').value.trim(); if (!v) return;
-  $('addMsg').textContent = 'Adding…';
   try {
-    await api('/api/torrents', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    await ensureUnlocked(); // PIN first — nothing starts without it
+    $('addMsg').textContent = 'Adding…';
+    await gatedApi('/api/torrents', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ magnet: v }) });
     $('magnet').value = ''; $('addMsg').textContent = 'Added ✓';
     refresh();
-  } catch (e) { $('addMsg').textContent = '✗ ' + e.message; }
+  } catch (e) { $('addMsg').textContent = e.message === 'cancelled' ? '' : '✗ ' + e.message; }
 }
 async function addTorrentFile(file) {
   if (!file) return;
-  $('addMsg').textContent = 'Uploading ' + file.name + '…';
   try {
-    await api('/api/torrents/file', { method: 'POST',
+    await ensureUnlocked(); // PIN first — nothing starts without it
+    $('addMsg').textContent = 'Uploading ' + file.name + '…';
+    await gatedApi('/api/torrents/file', { method: 'POST',
       headers: { 'Content-Type': 'application/x-bittorrent' }, body: await file.arrayBuffer() });
     $('addMsg').textContent = 'Added ✓'; refresh();
-  } catch (e) { $('addMsg').textContent = '✗ ' + e.message; }
+  } catch (e) { $('addMsg').textContent = e.message === 'cancelled' ? '' : '✗ ' + e.message; }
 }
 $('addBtn').addEventListener('click', addMagnet);
 $('magnet').addEventListener('keydown', (e) => { if (e.key === 'Enter') addMagnet(); });

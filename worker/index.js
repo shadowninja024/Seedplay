@@ -1,5 +1,6 @@
-// SeedPlay Worker v1.3.2 — serves the static site, proxies the VPS backend,
-// and gates downloads behind a 6-digit PIN stored as a Cloudflare secret.
+// SeedPlay Worker v1.3.3 — serves the static site, proxies the VPS backend,
+// and gates starting downloads, deleting, and file downloads behind a
+// 6-digit PIN stored as a Cloudflare secret. Viewing the list stays open.
 //
 // Secrets (Cloudflare dashboard -> Workers & Pages -> seedplay -> Settings
 // -> Variables and Secrets): DOWNLOAD_PIN (6 digits), BACKEND_URL (tunnel URL).
@@ -93,6 +94,14 @@ const isDownload = (p) =>
   p.startsWith('/file/') || p.startsWith('/zip/') ||
   /^\/api\/torrents\/[a-f0-9]{40}\/torrent-file$/.test(p);
 
+// PIN required to START a download (magnet add / .torrent upload), to
+// delete/remove a torrent, and to download files. Read-only GET list /
+// health / PIN status stay open; pause/resume/keep stay open.
+const isGated = (p, method) =>
+  isDownload(p) ||
+  (method === 'POST' && (p === '/api/torrents' || p === '/api/torrents/file')) ||
+  (method === 'DELETE' && /^\/api\/torrents\/[a-f0-9]{40}$/.test(p));
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -103,7 +112,7 @@ export default {
     if (p === '/api/pin/status' && request.method === 'GET')
       return json({ unlocked: await unlocked(request, env) });
 
-    if (isDownload(p)) {
+    if (isGated(p, request.method)) {
       if (!(await unlocked(request, env)))
         return json({ error: 'PIN required', pinRequired: true }, 401);
       return proxy(request, env, url);

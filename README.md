@@ -1,11 +1,11 @@
-# SeedPlay v1.3.2
+# SeedPlay v1.3.3
 
 Your private torrent **download manager** — like webtor.io, but yours,
 with no ads, no speed cap and no subscription:
 
-> Paste a magnet link on the website → your VPS downloads the torrent →
-> enter your 6-digit PIN → download the files (or the whole torrent as
-> ZIP) to your phone/PC.
+> Paste a magnet link on the website → enter your 6-digit PIN → your
+> VPS downloads the torrent → download the files (or the whole torrent
+> as ZIP) to your phone/PC.
 
 No streaming, no torrent search. You bring your own magnet links, for
 files you have the right to download.
@@ -19,17 +19,18 @@ files you have the right to download.
 │  workers.dev                 │ HTTPS│  joins the torrent swarm,    │
 │  - serves the website        │ via  │  downloads to disk, serves   │
 │  - proxies /api, /file, /zip │Tunnel│  files back                  │
-│  - PIN gate on downloads     │      │  (127.0.0.1 only, no ports)  │
+│  - PIN gate: add/delete/files│      │  (127.0.0.1 only, no ports)  │
 └──────────────────────────────┘      └──────────────────────────────┘
         GitHub repo = source for both parts
 ```
 
 - **Website = PIN only.** There is no URL system on the website: no
   setup screen, no backend URL field, nothing to paste. The only thing
-  the site ever asks for is your **6-digit PIN**, and only when you
-  download. A Cloudflare Worker (`public/` + `worker/`) serves the site
-  and proxies API/download requests to your VPS; browsing, adding,
-  pause/resume and delete need no PIN.
+  the site ever asks for is your **6-digit PIN** — to **start a
+  download** (magnet or `.torrent`), to **delete** a torrent, and to
+  **download files**. A Cloudflare Worker (`public/` + `worker/`) serves
+  the site and proxies API/download requests to your VPS; viewing the
+  list, pause/resume and Vault need no PIN.
 - **Backend** (`backend/`): lightweight Node.js app on your VPS,
   reachable only through a Cloudflare Tunnel. Its URL is hidden inside
   a Cloudflare secret — the website never shows it, and there is no
@@ -68,7 +69,7 @@ static site from `public/`, Worker handles `/api/*`, `/file/*`,
 2. Select **`shadowninja024/Seedplay`**, branch `main`, deploy command
    `npx wrangler deploy`. Deploy.
 3. Your site is `https://seedplay.shadowninja.workers.dev` (your own
-   workers.dev subdomain). It shows the SeedPlay page with a `v1.3.2`
+   workers.dev subdomain). It shows the SeedPlay page with a `v1.3.3`
    badge. It says "Offline" until Steps B + C are done — normal.
 
 > Every push to GitHub redeploys the Worker + website automatically.
@@ -157,7 +158,7 @@ curl http://127.0.0.1:8791/api/health
 ```
 
 Both services `active (running)`, health prints
-`{"ok":true,"version":"1.3.2",...}`.
+`{"ok":true,"version":"1.3.3",...}`.
 
 ## Step C — Add the two Cloudflare secrets (one time)
 
@@ -189,16 +190,19 @@ Cloudflare secrets, never in GitHub, never shown on the site.
 ## Step D — Use it
 
 1. **Add a torrent:** paste a magnet link (or 40-character infohash)
-   and tap **Add**, or drop / choose / paste a `.torrent` file.
+   and tap **Add**, or drop / choose / paste a `.torrent` file. The
+   site asks for your **6-digit PIN** first — nothing starts without
+   it (unlock lasts 30 minutes, so repeat adds in that window don't
+   re-ask).
 2. **Watch it download on the VPS:** each card shows a live
    **Swarm → VPS cache → You** flow (peers, speeds, cache %), a speed
    sparkline, progress and ETA. Filter with the
    **All / Library / Vault / Downloading / Done** chips or search.
 3. **Download to your device:** tap **Download** on any file, **Copy
    link**, **ZIP** for the whole torrent, or the **.torrent** icon.
-   The first download asks for your **6-digit PIN**; unlock lasts
-   **30 minutes** in that browser. Browsing, adding, pause/resume and
-   delete never ask for the PIN. Downloads support resume (Range).
+   Downloading files also asks for the PIN if the 30-minute unlock
+   has expired. Viewing the list and pause/resume never ask for the
+   PIN; deleting does. Downloads support resume (Range).
 4. **Pause / Resume / Remove / Delete:** buttons on each card.
    *Remove* keeps files on the VPS; *Delete + files* erases them.
 5. **Vault & Library:** **Save to Vault** keeps a torrent forever (no
@@ -321,7 +325,8 @@ Common: port 8791 taken, or a broken update — re-run
 
 ## Security notes
 
-- **Downloads are PIN-gated at Cloudflare.** The PIN lives only as the
+- **Starting downloads, deleting, and downloading files are PIN-gated
+  at Cloudflare.** The PIN lives only as the
   `DOWNLOAD_PIN` secret; unlock is a 30-minute HttpOnly cookie; 5 wrong
   tries locks PIN entry for 5 minutes (best effort per Cloudflare
   location).
@@ -330,9 +335,10 @@ Common: port 8791 taken, or a broken update — re-run
   learns the backend URL directly could bypass the PIN** and use the
   backend. Keep it private, never post it. If it leaks, restart the
   tunnel for a fresh URL and update the secret.
-- Browsing/adding/pause/delete through the website need no PIN — anyone
-  with the website URL can do those. Don't share the site URL publicly
-  if that matters to you.
+- Viewing the torrent list and pause/resume through the website need
+  no PIN — anyone with the website URL can see the list. Adding,
+  deleting and downloading files all need the PIN. Don't share the
+  site URL publicly if that matters to you.
 - Your VPS's IP joins the torrent swarm (like any torrent client).
   Only download content you have the right to download.
 
@@ -364,6 +370,11 @@ gone too.
 
 ## Changelog
 
+- **v1.3.3** — 2026-12-27: PIN now required to start a download
+  (magnet/`.torrent` add) and to delete/remove, not only to download
+  files; viewing the list stays open. Removed blinking animations
+  (pulsing status dot, card fade-in restarting on every poll, progress
+  shimmer). Worker/frontend only — no VPS update needed.
 - **v1.3.2** — 2026-12-27: Node 22 (WebTorrent 3 requirement) +
   Tailscale login detection fix (no restart of a running tailscaled,
   30s wait for Running, diagnostic state printed).
