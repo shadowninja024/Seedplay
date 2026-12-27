@@ -1,4 +1,4 @@
-// SeedPlay Worker v1.3.0 — serves the static site, proxies the VPS backend,
+// SeedPlay Worker v1.3.1 — serves the static site, proxies the VPS backend,
 // and gates downloads behind a 6-digit PIN stored as a Cloudflare secret.
 //
 // Secrets (Cloudflare dashboard -> Workers & Pages -> seedplay -> Settings

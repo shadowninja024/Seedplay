@@ -1,4 +1,4 @@
-# SeedPlay v1.3.0
+# SeedPlay v1.3.1
 
 Your private torrent **download manager** — like webtor.io, but yours,
 with no ads, no speed cap and no subscription:
@@ -47,8 +47,11 @@ files you have the right to download.
 | A VPS | Ubuntu or Debian, 1 CPU / 2 GB RAM is enough. Disk space = how much you can download at once |
 | SSH access to the VPS | Root login (or a user with `sudo`) |
 
-Everything else — **git, curl, Node.js 20, cloudflared** — the installer
-downloads and installs automatically on a fresh VPS.
+Everything else — **git, curl, ca-certificates, gnupg, Node.js 20,
+cloudflared and Tailscale** — the installer downloads and installs
+automatically, in one go, on a fresh VPS. It never assumes any tool is
+already there. The only manual step in the whole setup is logging in to
+Tailscale once (Step B4).
 
 Total setup time: about 10 minutes.
 
@@ -65,7 +68,7 @@ static site from `public/`, Worker handles `/api/*`, `/file/*`,
 2. Select **`shadowninja024/Seedplay`**, branch `main`, deploy command
    `npx wrangler deploy`. Deploy.
 3. Your site is `https://seedplay.shadowninja.workers.dev` (your own
-   workers.dev subdomain). It shows the SeedPlay page with a `v1.3.0`
+   workers.dev subdomain). It shows the SeedPlay page with a `v1.3.1`
    badge. It says "Offline" until Steps B + C are done — normal.
 
 > Every push to GitHub redeploys the Worker + website automatically.
@@ -81,39 +84,72 @@ ssh root@YOUR_VPS_IP
 Replace `YOUR_VPS_IP` with the real IP, e.g. `ssh root@203.0.113.10`.
 Type `yes` if it asks about the host key, then enter your password.
 
-### B2. Install the two base tools and download SeedPlay
+### B2. One command — installs everything
 
 ```bash
-apt-get update && apt-get install -y git curl
-git clone https://github.com/shadowninja024/Seedplay.git /opt/seedplay
+apt-get update && apt-get install -y git curl && git clone https://github.com/shadowninja024/Seedplay.git /opt/seedplay && bash /opt/seedplay/backend/install.sh
+```
+
+That single command installs **all** required tools and sets up
+SeedPlay. Nothing needs to pre-exist on the VPS except apt itself.
+
+### B3. What the installer does for you (all in one run)
+
+1. `apt-get update` + installs **git, curl, ca-certificates, gnupg**.
+2. Installs **Node.js 20 LTS** if Node is missing or older than 18.
+3. Installs SeedPlay's Node dependencies (`npm install` in `backend/`).
+4. Creates the **`seedplay`** systemd service: backend on
+   `127.0.0.1:8791` (localhost only), starts on boot, restarts on
+   failure, max 1.5 GB RAM.
+5. Downloads and installs **cloudflared** if missing.
+6. Creates the **`seedplay-tunnel`** systemd service: a free Cloudflare
+   quick tunnel giving the backend a public
+   `https://….trycloudflare.com` URL with HTTPS, no ports to open.
+7. Installs **Tailscale** if missing, configures it in
+   **userspace-networking mode** (works even on VPSes with no
+   `/dev/net/tun` device), starts it, and — once you're logged in —
+   enables **Tailscale Funnel**, giving a **permanent**
+   `https://….ts.net` backend URL that never changes.
+8. Prints the **permanent Backend URL** (recommended) and the temporary
+   quick-tunnel URL (fallback) at the end.
+
+If Tailscale isn't logged in yet, the installer does **not** hang: it
+finishes everything else and tells you the one manual step (B4).
+Tailscale/Funnel problems never fail the whole install — you get a clear
+warning and the quick-tunnel URL still works.
+
+### B4. Log in to Tailscale (only manual step, one time)
+
+If the installer says Tailscale login is needed:
+
+```bash
+tailscale up
+```
+
+Open the login link it prints and sign in (free account). If Tailscale
+asks, enable **HTTPS** and **Funnel** for your tailnet (one-time
+toggles; the installer also prints the enable-Funnel link if Funnel
+isn't enabled yet). Then re-run the installer — it finishes the
+permanent-URL setup automatically:
+
+```bash
 bash /opt/seedplay/backend/install.sh
 ```
 
-### B3. What the installer does for you
-
-1. Installs **Node.js 20 LTS** if Node is missing or older than 18.
-2. Installs SeedPlay's Node dependencies (`npm install` in `backend/`).
-3. Creates the **`seedplay`** systemd service: backend on
-   `127.0.0.1:8791` (localhost only), starts on boot, restarts on
-   failure, max 1.5 GB RAM.
-4. Downloads and installs **cloudflared** if missing.
-5. Creates the **`seedplay-tunnel`** systemd service: a free Cloudflare
-   quick tunnel giving the backend a public
-   `https://….trycloudflare.com` URL with HTTPS, no ports to open.
-6. Prints the **Backend URL** at the end.
-
-### B4. Copy the Backend URL
+### B5. Copy the permanent Backend URL
 
 ```
 ================ SeedPlay ready ================
-Backend URL : https://random-words-here.trycloudflare.com
-Add this URL as the BACKEND_URL secret in Cloudflare ...
+PERMANENT Backend URL (recommended): https://your-vps.your-tailnet.ts.net
+Temporary Backend URL (fallback)   : https://random-words.trycloudflare.com
 ```
 
-**Keep this URL private** — anyone who knows it can talk to the backend
-directly and bypass the PIN (see Security notes).
+Use the **permanent** `….ts.net` URL as the `BACKEND_URL` secret in
+Step C — it survives reboots and never needs editing again. **Keep it
+private** — anyone who knows it can talk to the backend directly and
+bypass the PIN (see Security notes).
 
-### B5. Verify the backend (optional)
+### B6. Verify the backend (optional)
 
 ```bash
 systemctl status seedplay seedplay-tunnel --no-pager
@@ -121,7 +157,7 @@ curl http://127.0.0.1:8791/api/health
 ```
 
 Both services `active (running)`, health prints
-`{"ok":true,"version":"1.3.0",...}`.
+`{"ok":true,"version":"1.3.1",...}`.
 
 ## Step C — Add the two Cloudflare secrets (one time)
 
@@ -134,52 +170,21 @@ Cloudflare secrets, never in GitHub, never shown on the site.
 2. Type: **Secret**. Name: `DOWNLOAD_PIN`. Value: your own 6 digits,
    e.g. `246810` (pick yours). **Save**.
 3. **Add** again. Type: **Secret**. Name: `BACKEND_URL`. Value: the
-   Backend URL from Step B4 (`https://….trycloudflare.com`). **Save**.
+   permanent Backend URL from Step B5 (`https://….ts.net`). **Save**.
 4. **Deploy** / retry the latest deployment so the Worker picks up the
    secrets (Deployments tab → ⋯ → Retry deployment), if Cloudflare
    doesn't apply them automatically.
 5. Open your site and refresh — status should turn **Connected**
    (green dot). No setup screen, nothing to paste on the website.
 
-> **Tunnel URL changed?** (It changes whenever the tunnel/VPS restarts.)
-> Get the fresh URL on the VPS:
-> `journalctl -u seedplay-tunnel | grep trycloudflare | tail -1`
-> then edit the **`BACKEND_URL` secret** in Cloudflare (same screen as
-> above) and save/deploy. That's the only place it needs updating.
-> Want a permanent backend URL? Add your own domain to Cloudflare and
-> switch to a named tunnel — optional upgrade.
+> **Using the temporary trycloudflare URL instead?** It changes
+> whenever the tunnel/VPS restarts; get the fresh one with
+> `journalctl -u seedplay-tunnel | grep trycloudflare | tail -1` and
+> edit the **`BACKEND_URL` secret**. The permanent Tailscale URL
+> (Step B4/B5) avoids this entirely — recommended.
 
 > **Change your PIN?** Edit the **`DOWNLOAD_PIN` secret** in Cloudflare
 > and save/deploy. Done.
-
-### Permanent backend URL (optional, recommended)
-
-The free trycloudflare URL changes when the tunnel restarts, so you'd
-have to edit the `BACKEND_URL` secret each time. With **Tailscale
-Funnel** you get a permanent URL and never touch it again:
-
-1. On the VPS, install Tailscale and log in (free account):
-   ```bash
-   curl -fsSL https://tailscale.com/install.sh | sh
-   tailscale up
-   ```
-   Open the login link it prints and approve the machine. In the
-   Tailscale admin console, enable **HTTPS** and **Funnel** for your
-   tailnet if it asks (one-time toggles).
-2. Expose SeedPlay permanently:
-   ```bash
-   tailscale funnel --bg 8791
-   tailscale funnel status
-   ```
-   It shows a permanent URL like
-   `https://your-vps.your-tailnet.ts.net`.
-3. Put that URL as the **`BACKEND_URL` secret** in Cloudflare (Step C)
-   instead of the trycloudflare one. Save/deploy.
-
-Done — that URL survives reboots and tunnel restarts, so `BACKEND_URL`
-never needs editing again. (You can then stop the quick tunnel:
-`systemctl disable --now seedplay-tunnel` — optional. Keep the
-`seedplay` service itself running.)
 
 ## Step D — Use it
 
@@ -225,9 +230,10 @@ never needs editing again. (You can then stop the quick tunnel:
    cd /opt/seedplay && git pull && bash backend/install.sh
    ```
 
-   Settings, torrent list and downloaded files are preserved. If the
-   installer prints a **new Backend URL**, update the `BACKEND_URL`
-   secret in Cloudflare (Step C).
+   Settings, torrent list and downloaded files are preserved. The
+   permanent Tailscale URL stays the same, so `BACKEND_URL` in
+   Cloudflare needs no change. (Only if you use the temporary
+   trycloudflare URL and it changed, update that secret — Step C.)
 
 ## Everyday VPS commands
 
@@ -237,7 +243,9 @@ never needs editing again. (You can then stop the quick tunnel:
 | Tunnel status | `systemctl status seedplay-tunnel --no-pager` |
 | Backend logs (live) | `journalctl -u seedplay -f` |
 | Tunnel logs (live) | `journalctl -u seedplay-tunnel -f` |
-| Get current backend URL | `journalctl -u seedplay-tunnel \| grep trycloudflare \| tail -1` |
+| Permanent backend URL | `tailscale funnel status` |
+| Temporary tunnel URL | `journalctl -u seedplay-tunnel \| grep trycloudflare \| tail -1` |
+| Tailscale status | `tailscale status` |
 | Restart backend | `systemctl restart seedplay` |
 | Restart tunnel (new URL!) | `systemctl restart seedplay-tunnel` |
 | Stop everything | `systemctl stop seedplay seedplay-tunnel` |
@@ -246,20 +254,30 @@ never needs editing again. (You can then stop the quick tunnel:
 | Disk space | `df -h /` and `du -sh /opt/seedplay/backend/downloads` |
 | Downloaded files live in | `/opt/seedplay/backend/downloads/` |
 
-Both services start automatically on VPS reboot (but the tunnel URL
-changes on reboot — update the `BACKEND_URL` secret, Step C).
+All services start automatically on VPS reboot. The permanent
+Tailscale URL is unchanged by reboots; only the temporary
+trycloudflare URL changes.
 
 ## Troubleshooting
 
 **Website says "Offline"**
-Almost always the tunnel URL changed. On the VPS:
+Check the backend and permanent URL on the VPS:
 ```bash
-journalctl -u seedplay-tunnel | grep trycloudflare | tail -1
 curl http://127.0.0.1:8791/api/health
+tailscale status
+tailscale funnel status
 ```
-Put the fresh URL in the **`BACKEND_URL` secret** in Cloudflare
-(Workers & Pages → seedplay → Settings → Variables and Secrets),
-save/deploy, refresh the site.
+If you used the temporary trycloudflare URL, it probably changed —
+get the fresh one (`journalctl -u seedplay-tunnel | grep trycloudflare
+| tail -1`) and put it in the **`BACKEND_URL` secret** in Cloudflare,
+save/deploy, refresh. Better: finish Step B4 for the permanent URL.
+
+**Tailscale / Funnel problems**
+The installer configures userspace networking automatically (no
+`/dev/net/tun` needed) and warns instead of failing. If Funnel says it
+isn't enabled, open the link it prints, approve, and re-run
+`bash /opt/seedplay/backend/install.sh`. Logs:
+`journalctl -u tailscaled --no-pager -n 30 -l`.
 
 **PIN modal says "DOWNLOAD_PIN secret not set in Cloudflare"**
 Add the secret (Step C): name exactly `DOWNLOAD_PIN`, value exactly
@@ -273,13 +291,11 @@ Add/fix the `BACKEND_URL` secret (Step C) — value is the full
 Wait 5 minutes after a lockout, or check/change the `DOWNLOAD_PIN`
 secret value in Cloudflare.
 
-**Installer says Node.js is required / apt errors**
-Auto-install needs Debian/Ubuntu with `apt-get` and internet. On other
-distros install Node.js 18+ from <https://nodejs.org>, re-run
-`bash /opt/seedplay/backend/install.sh`.
-
-**`git: command not found` / `curl: command not found`**
-`apt-get update && apt-get install -y git curl`
+**Installer / apt errors**
+The installer installs git, curl, ca-certificates, gnupg, Node.js 20,
+cloudflared and Tailscale itself; it needs Debian/Ubuntu with
+`apt-get` and internet access. On other distros, install those tools
+manually first, then re-run `bash /opt/seedplay/backend/install.sh`.
 
 **Torrent stuck at 0 peers / 0%**
 The VPS joins the real swarm, so the torrent itself has no reachable
@@ -338,6 +354,7 @@ under `[Service]`, then `systemctl restart seedplay`:
 
 ```bash
 systemctl disable --now seedplay seedplay-tunnel
+tailscale funnel --bg off 2>/dev/null || true
 rm /etc/systemd/system/seedplay.service /etc/systemd/system/seedplay-tunnel.service
 systemctl daemon-reload
 rm -rf /opt/seedplay        # also deletes downloaded files
@@ -347,6 +364,10 @@ gone too.
 
 ## Changelog
 
+- **v1.3.1** — 2026-12-27: installer installs ALL tools in one go
+  (git/curl/ca-certificates/gnupg/Node 20/cloudflared/Tailscale),
+  Tailscale in userspace-networking mode (no TUN needed) with Funnel
+  for a permanent backend URL; only manual step is Tailscale login.
 - **v1.3.0** — 2026-12-27: Cloudflare Worker serves site + proxies
   backend; downloads gated by 6-digit PIN from the `DOWNLOAD_PIN`
   secret, backend URL hidden in the `BACKEND_URL` secret; no setup

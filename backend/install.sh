@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # SeedPlay VPS installer — idempotent. Safe to re-run for updates.
-# Preserves config and downloads. Touches only seedplay services.
+# Installs ALL required tools in one go (git, curl, Node 20, cloudflared,
+# Tailscale) — never assumes the VPS already has anything.
+# Preserves config and downloads. Touches only seedplay/tailscale services.
 set -euo pipefail
 
 REPO="${SEEDPLAY_REPO:-https://github.com/shadowninja024/Seedplay.git}"
@@ -10,15 +12,12 @@ PORT="${SEEDPLAY_PORT:-8791}"
 echo "== SeedPlay install/update in $DIR =="
 [ "$(id -u)" = "0" ] || { echo "Run as root: sudo bash backend/install.sh"; exit 1; }
 
-# Base tools on a fresh Debian/Ubuntu VPS.
+# Base tools on a fresh Debian/Ubuntu VPS — install everything up front,
+# in one go, so there are no missing-tool errors later.
 if command -v apt-get >/dev/null; then
-  NEED=""
-  for c in git curl; do command -v "$c" >/dev/null || NEED="$NEED $c"; done
-  if [ -n "$NEED" ]; then
-    echo "Installing base tools:$NEED ca-certificates gnupg"
-    apt-get update -qq
-    apt-get install -y -qq $NEED ca-certificates gnupg >/dev/null
-  fi
+  echo "Installing base tools: git curl ca-certificates gnupg"
+  apt-get update -qq
+  apt-get install -y -qq git curl ca-certificates gnupg >/dev/null
 fi
 command -v git  >/dev/null || { echo "git is required."; exit 1; }
 command -v curl >/dev/null || { echo "curl is required."; exit 1; }
@@ -85,10 +84,14 @@ if ! command -v cloudflared >/dev/null; then
   esac
   if [ -n "$CF_ARCH" ]; then
     echo "Installing cloudflared ($CF_ARCH)..."
-    curl -fsSL -o /usr/local/bin/cloudflared \
-      "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$CF_ARCH"
-    chmod +x /usr/local/bin/cloudflared
-    cloudflared --version || true
+    if curl -fsSL -o /usr/local/bin/cloudflared \
+      "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$CF_ARCH"; then
+      chmod +x /usr/local/bin/cloudflared
+      cloudflared --version || true
+    else
+      echo "WARNING: cloudflared download failed. Continuing (Tailscale URL may still work)."
+      rm -f /usr/local/bin/cloudflared
+    fi
   fi
 fi
 
@@ -110,8 +113,8 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
-  systemctl enable --now seedplay-tunnel.service
-  systemctl restart seedplay-tunnel.service
+  systemctl enable seedplay-tunnel.service || true
+  systemctl restart seedplay-tunnel.service || echo "WARNING: quick tunnel failed to start."
   echo "Waiting for tunnel URL..."
   for i in $(seq 1 15); do
     sleep 2
@@ -124,12 +127,91 @@ else
   echo "Then re-run: bash $DIR/backend/install.sh"
 fi
 
+
+# Tailscale — permanent backend URL via Funnel. Optional: any failure here
+# warns and continues; the quick-tunnel URL above still works as fallback.
+# Userspace networking is always used: many VPSes have no /dev/net/tun,
+# and userspace mode works with or without it.
+PERM_URL=""
+TS_LOGIN_NEEDED=""
+setup_tailscale() {
+  if ! command -v tailscale >/dev/null; then
+    echo "Installing Tailscale..."
+    if ! curl -fsSL https://tailscale.com/install.sh | sh; then
+      echo "WARNING: Tailscale install failed. Continuing with quick tunnel only."
+      return 0
+    fi
+  fi
+  # Always write the userspace-networking override (no TUN device needed).
+  mkdir -p /etc/systemd/system/tailscaled.service.d
+  cat > /etc/systemd/system/tailscaled.service.d/override.conf <<'OVERRIDE'
+[Service]
+ExecStart=
+ExecStart=/usr/sbin/tailscaled --tun=userspace-networking --state=/var/lib/tailscale/tailscaled.state --socket=/run/tailscale/tailscaled.sock --port=41641
+OVERRIDE
+  systemctl daemon-reload || true
+  systemctl reset-failed tailscaled 2>/dev/null || true
+  systemctl enable tailscaled >/dev/null 2>&1 || true
+  # Restart (not just start) so the userspace override always applies.
+  if ! systemctl restart tailscaled; then
+    echo "WARNING: tailscaled failed to start. Continuing with quick tunnel only."
+    echo "Check: journalctl -u tailscaled --no-pager -n 30 -l"
+    return 0
+  fi
+  # Wait up to ~10s for the daemon socket/status to answer.
+  for i in $(seq 1 10); do
+    # Any BackendState answer (Running or NeedsLogin) means daemon is up.
+    tailscale status --json 2>/dev/null | grep -q '"BackendState"' && break
+    sleep 1
+  done
+  STATUS_JSON="$(tailscale status --json 2>/dev/null || true)"
+  if ! printf '%s' "$STATUS_JSON" | grep -q '"BackendState": *"Running"'; then
+    TS_LOGIN_NEEDED=1
+    return 0
+  fi
+  # Logged in: turn on Funnel for the backend port (permanent HTTPS URL).
+  FUNNEL_OUT="$(tailscale funnel --bg "$PORT" 2>&1)" && FUNNEL_OK=1 || FUNNEL_OK=""
+  if [ -z "$FUNNEL_OK" ]; then
+    echo "WARNING: could not enable Tailscale Funnel yet. Tailscale said:"
+    printf '%s\n' "$FUNNEL_OUT"
+    echo "If it printed an enable-Funnel link, open it, approve, then re-run:"
+    echo "  bash $DIR/backend/install.sh"
+    return 0
+  fi
+  PERM_URL="$(printf '%s' "$FUNNEL_OUT" | grep -oE 'https://[A-Za-z0-9.-]+\.ts\.net' | head -1 || true)"
+  if [ -z "$PERM_URL" ]; then
+    FUNNEL_STATUS="$(tailscale funnel status 2>&1 || true)"
+    PERM_URL="$(printf '%s' "$FUNNEL_STATUS" | grep -oE 'https://[A-Za-z0-9.-]+\.ts\.net' | head -1 || true)"
+  fi
+  if [ -z "$PERM_URL" ]; then
+    DNS_NAME="$(printf '%s' "$STATUS_JSON" | sed -n 's/.*"DNSName": *"\([^"]*\)".*/\1/p' | head -1)"
+    DNS_NAME="${DNS_NAME%.}"
+    [ -n "$DNS_NAME" ] && PERM_URL="https://$DNS_NAME"
+  fi
+  return 0
+}
+setup_tailscale || true
+
 echo
 echo "================ SeedPlay ready ================"
-echo "Backend URL : ${URL:-'(get it: journalctl -u seedplay-tunnel | grep trycloudflare)'}"
-echo "Add this URL as the BACKEND_URL secret in Cloudflare"
-echo "(Workers & Pages -> seedplay -> Settings -> Variables and Secrets),"
-echo "and set a DOWNLOAD_PIN secret (your 6-digit PIN) there too."
-echo "Keep this URL private: anyone who knows it can bypass the PIN."
-echo "Note: quick-tunnel URLs change when the tunnel restarts."
+if [ -n "$PERM_URL" ]; then
+  echo "PERMANENT Backend URL (recommended): $PERM_URL"
+  echo "  -> Use this as the BACKEND_URL secret in Cloudflare. It never changes."
+fi
+echo "Temporary Backend URL (fallback)   : ${URL:-'(get it: journalctl -u seedplay-tunnel | grep trycloudflare)'}"
+echo "  -> Quick-tunnel URL; changes when the tunnel/VPS restarts."
+if [ -n "$TS_LOGIN_NEEDED" ]; then
+  echo
+  echo "ONE MANUAL STEP for the permanent URL: log in to Tailscale once:"
+  echo "  tailscale up"
+  echo "Open the login link it prints, sign in, then re-run this installer:"
+  echo "  bash $DIR/backend/install.sh"
+  echo "It will finish the permanent-URL (Funnel) setup automatically."
+fi
+echo
+echo "Cloudflare secrets (Workers & Pages -> seedplay -> Settings ->"
+echo "Variables and Secrets), set once:"
+echo "  DOWNLOAD_PIN = your 6-digit PIN"
+echo "  BACKEND_URL  = ${PERM_URL:-the Backend URL above}"
+echo "Keep the backend URL private: anyone who knows it can bypass the PIN."
 echo "Logs: journalctl -u seedplay -f"
