@@ -8,7 +8,20 @@ DIR="${SEEDPLAY_DIR:-/opt/seedplay}"
 PORT="${SEEDPLAY_PORT:-8791}"
 
 echo "== SeedPlay install/update in $DIR =="
+[ "$(id -u)" = "0" ] || { echo "Run as root: sudo bash backend/install.sh"; exit 1; }
+
+# Base tools on a fresh Debian/Ubuntu VPS.
+if command -v apt-get >/dev/null; then
+  NEED=""
+  for c in git curl; do command -v "$c" >/dev/null || NEED="$NEED $c"; done
+  if [ -n "$NEED" ]; then
+    echo "Installing base tools:$NEED ca-certificates gnupg"
+    apt-get update -qq
+    apt-get install -y -qq $NEED ca-certificates gnupg >/dev/null
+  fi
+fi
 command -v git  >/dev/null || { echo "git is required."; exit 1; }
+command -v curl >/dev/null || { echo "curl is required."; exit 1; }
 
 # Node.js 18+ required — install Node 20 LTS automatically on Debian/Ubuntu.
 node_major() { node -v 2>/dev/null | sed -E 's/^v([0-9]+).*/\1/'; }
@@ -25,9 +38,7 @@ if ! command -v node >/dev/null || [ "$(node_major)" -lt 18 ] 2>/dev/null; then
 fi
 echo "Node $(node -v), npm $(npm -v)"
 
-if [ -d "$DIR/.git" ]; then
-  git -C "$DIR" pull --ff-only
-else
+if [ ! -d "$DIR/.git" ]; then
   git clone "$REPO" "$DIR"
 fi
 
@@ -70,6 +81,24 @@ systemctl restart seedplay.service
 sleep 2
 curl -fs "http://127.0.0.1:$PORT/api/health" && echo
 
+# Cloudflare Tunnel client — install automatically if missing.
+if ! command -v cloudflared >/dev/null; then
+  case "$(uname -m)" in
+    x86_64)        CF_ARCH=amd64 ;;
+    aarch64|arm64) CF_ARCH=arm64 ;;
+    armv7l)        CF_ARCH=arm ;;
+    *) echo "Unsupported CPU $(uname -m) for cloudflared auto-install."; CF_ARCH="" ;;
+  esac
+  if [ -n "$CF_ARCH" ]; then
+    echo "Installing cloudflared ($CF_ARCH)..."
+    curl -fsSL -o /usr/local/bin/cloudflared \
+      "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$CF_ARCH"
+    chmod +x /usr/local/bin/cloudflared
+    cloudflared --version || true
+  fi
+fi
+
+URL=""
 if command -v cloudflared >/dev/null; then
   cat > /etc/systemd/system/seedplay-tunnel.service <<EOF
 [Unit]
@@ -89,13 +118,16 @@ EOF
   systemctl daemon-reload
   systemctl enable --now seedplay-tunnel.service
   systemctl restart seedplay-tunnel.service
-  echo "Waiting for tunnel URL…"
-  sleep 6
-  URL="$(journalctl -u seedplay-tunnel --no-pager -n 50 | grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -1 || true)"
+  echo "Waiting for tunnel URL..."
+  for i in $(seq 1 15); do
+    sleep 2
+    URL="$(journalctl -u seedplay-tunnel --no-pager -n 100 | grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -1 || true)"
+    [ -n "$URL" ] && break
+  done
 else
-  URL=""
-  echo "cloudflared not found. Install it, then re-run this script:"
-  echo "  https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"
+  echo "cloudflared could not be installed. Backend still runs locally on port $PORT."
+  echo "Install manually: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"
+  echo "Then re-run: bash $DIR/backend/install.sh"
 fi
 
 echo

@@ -1,5 +1,5 @@
 // App-shell cache only. API calls and file downloads always go to the network.
-const CACHE = 'seedplay-shell-v1.0.1';
+const CACHE = 'seedplay-shell-v1.1.0';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'icon.svg', 'manifest.webmanifest'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
