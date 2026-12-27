@@ -250,7 +250,8 @@ function torrentCard(t) {
   }
 
   if (t.error) main.append(el('p', 'banner err', '⚠ ' + t.error));
-  else if (state === 'done') main.append(el('p', 'banner done', '✓ Ready' + (t.keep ? ' · Vault' : '')));
+  else if (state === 'done') main.append(el('p', 'banner done',
+    '✓ Ready' + (t.keep ? ' · Vault' : ' · Auto-deletes after download')));
 
   head.append(main);
   card.append(head);
@@ -327,7 +328,8 @@ function fileRow(t, f) {
   const name = el('div', 'fname');
   name.append(el('div', null, f.path));
   name.append(el('div', 'muted small', fmtBytes(f.size) +
-    (f.progress != null ? ' · ' + Math.round(f.progress * 100) + '% on server' : '')));
+    (f.progress != null ? ' · ' + Math.round(f.progress * 100) + '% on server' : '') +
+    (f.downloaded ? ' · downloaded ✓' : '')));
   if (f.progress != null && f.progress < 1) {
     const fb = el('div', 'fbar'); const fi = el('i');
     fi.style.width = Math.round(f.progress * 100) + '%'; fb.append(fi); name.append(fb);

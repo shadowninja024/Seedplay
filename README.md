@@ -1,4 +1,4 @@
-# SeedPlay v1.3.3
+# SeedPlay v1.3.4
 
 Your private torrent **download manager** — like webtor.io, but yours,
 with no ads, no speed cap and no subscription:
@@ -69,7 +69,7 @@ static site from `public/`, Worker handles `/api/*`, `/file/*`,
 2. Select **`shadowninja024/Seedplay`**, branch `main`, deploy command
    `npx wrangler deploy`. Deploy.
 3. Your site is `https://seedplay.shadowninja.workers.dev` (your own
-   workers.dev subdomain). It shows the SeedPlay page with a `v1.3.3`
+   workers.dev subdomain). It shows the SeedPlay page with a `v1.3.4`
    badge. It says "Offline" until Steps B + C are done — normal.
 
 > Every push to GitHub redeploys the Worker + website automatically.
@@ -158,7 +158,7 @@ curl http://127.0.0.1:8791/api/health
 ```
 
 Both services `active (running)`, health prints
-`{"ok":true,"version":"1.3.3",...}`.
+`{"ok":true,"version":"1.3.4",...}`.
 
 ## Step C — Add the two Cloudflare secrets (one time)
 
@@ -206,9 +206,15 @@ Cloudflare secrets, never in GitHub, never shown on the site.
 4. **Pause / Resume / Remove / Delete:** buttons on each card.
    *Remove* keeps files on the VPS; *Delete + files* erases them.
 5. **Vault & Library:** **Save to Vault** keeps a torrent forever (no
-   auto-expiry). **Add to library** pins it to the top in this browser.
-6. **Automatic cleanup:** torrents not in the Vault auto-delete (with
-   files) after **7 days**.
+   auto-expiry, no auto-delete after download). **Add to library**
+   pins it to the top in this browser.
+6. **Automatic cleanup (saves VPS space):** as soon as you have fully
+   downloaded a torrent to your device — the whole **ZIP**, its only
+   file, or **every file** one by one — it is deleted from the VPS
+   immediately (torrent + files). Partial or aborted downloads never
+   delete anything, and downloading the `.torrent` file doesn't count.
+   Vault torrents are exempt. Anything never downloaded still
+   auto-deletes (with files) after **7 days** as a backstop.
 
 ### Built-in limits (protect your small VPS)
 
@@ -217,7 +223,8 @@ Cloudflare secrets, never in GitHub, never shown on the site.
 | Active torrents at once | 3 |
 | Max size per torrent | 50 GB |
 | Disk check | Refuses adds that won't fit in free disk space |
-| Auto-expiry | 7 days (Vault torrents never expire) |
+| Auto-delete | Immediately after full download to your device (Vault exempt) |
+| Auto-expiry | 7 days if never downloaded (Vault torrents never expire) |
 | PIN unlock | 30 minutes; 5 wrong PINs → locked 5 minutes |
 | Backend RAM cap | 1.5 GB (systemd `MemoryMax`) |
 
@@ -370,6 +377,14 @@ gone too.
 
 ## Changelog
 
+- **v1.3.4** — 2026-12-27: auto-delete after download — once a ZIP,
+  a single-file torrent's file, or every file of a multi-file torrent
+  has been fully downloaded to your device, the torrent and its files
+  are deleted from the VPS immediately (space is tight). Vault
+  torrents are exempt; partial/aborted/Range-partial downloads and
+  `.torrent` downloads never trigger deletion; 7-day expiry remains
+  as backstop. Downloaded-file tracking persists across restarts.
+  Backend changed — VPS update needed (`git pull` + installer).
 - **v1.3.3** — 2026-12-27: PIN now required to start a download
   (magnet/`.torrent` add) and to delete/remove, not only to download
   files; viewing the list stays open. Removed blinking animations

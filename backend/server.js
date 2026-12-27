@@ -1,4 +1,4 @@
-// SeedPlay backend v1.3.3 — single-user torrent download manager for a small VPS.
+// SeedPlay backend v1.3.4 — single-user torrent download manager for a small VPS.
 // Light by design: no transcoding, no database, state in one JSON file.
 import http from 'node:http';
 import fs from 'node:fs';
@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import WebTorrent from 'webtorrent';
 import archiver from 'archiver';
 
-const VERSION = '1.3.3';
+const VERSION = '1.3.4';
 const __dir = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8791);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -26,9 +26,14 @@ const startedAt = Date.now();
 
 // ---------- state ----------
 const stateFile = path.join(DATA_DIR, 'state.json');
-let state = { torrents: [] }; // {hash, magnet, addedAt, paused, keep, error?, name?}
+let state = { torrents: [] }; // {hash, magnet, addedAt, paused, keep, downloadedFiles?, error?, name?}
 try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch {}
 if (!Array.isArray(state.torrents)) state = { torrents: [] };
+for (const e of state.torrents) { // indexes of files fully downloaded to the user's device
+  e.downloadedFiles = Array.isArray(e.downloadedFiles)
+    ? [...new Set(e.downloadedFiles.filter((i) => Number.isInteger(i) && i >= 0))].sort((a, b) => a - b)
+    : [];
+}
 let saveTimer = null;
 function saveState() {
   clearTimeout(saveTimer);
@@ -103,11 +108,13 @@ function torrentJson(t) {
     peers: t.numPeers || 0, down: t.downloadSpeed || 0, up: t.uploadSpeed || 0,
     paused: !!e.paused, addedAt: e.addedAt || null, error: e.error || null,
     keep: !!e.keep, magnet: e.magnet || t.magnetURI || null,
+    downloadedFiles: Array.isArray(e.downloadedFiles) ? e.downloadedFiles : [],
     expiresAt: e.keep ? null : (e.addedAt ? e.addedAt + EXPIRY_MS : null),
     ready: !!t.ready, done: !!t.done,
     files: (t.files || []).map((f, i) => ({
       i, name: f.name, path: f.path, size: f.length,
       progress: typeof f.progress === 'number' ? f.progress : null,
+      downloaded: Array.isArray(e.downloadedFiles) && e.downloadedFiles.includes(i),
     })),
   };
 }
@@ -119,6 +126,7 @@ function listJson() {
       hash: e.hash, name: e.name || 'Unavailable', size: 0, downloaded: 0, progress: 0,
       eta: null, peers: 0, down: 0, up: 0, paused: !!e.paused, addedAt: e.addedAt,
       keep: !!e.keep, magnet: e.magnet || null,
+      downloadedFiles: Array.isArray(e.downloadedFiles) ? e.downloadedFiles : [],
       expiresAt: e.keep ? null : (e.addedAt ? e.addedAt + EXPIRY_MS : null),
       error: e.error || 'Not loaded', ready: false, done: false, files: [],
     });
@@ -132,7 +140,10 @@ function activeCount() {
 }
 function destroyTorrent(hash, deleteFiles) {
   const t = live.get(hash); live.delete(hash);
-  if (t) return new Promise((res) => t.destroy({ destroyStore: !!deleteFiles }, () => res()));
+  if (t) return new Promise((res) => {
+    const timer = setTimeout(res, 10000); // never hang removal on a stuck destroy
+    t.destroy({ destroyStore: !!deleteFiles }, () => { clearTimeout(timer); res(); });
+  });
   return Promise.resolve();
 }
 function addTorrent(source, hash, opts = {}) {
@@ -171,13 +182,69 @@ function addTorrent(source, hash, opts = {}) {
 }
 async function removeTorrent(hash, deleteFiles) {
   const name = (live.get(hash) || {}).name || (entry(hash) || {}).name;
-  state.torrents = state.torrents.filter((t) => t.hash !== hash);
-  saveState();
-  try { await fsp.unlink(path.join(DATA_DIR, 'torrents', hash + '.torrent')); } catch {}
+  // Delete files first, then drop the entry: when a torrent disappears from
+  // the list its files are already gone from disk (auto-delete promise).
   await destroyTorrent(hash, deleteFiles);
   if (deleteFiles && name) { // remove leftover empty folders too
     try { await fsp.rm(path.join(DOWNLOADS_DIR, path.basename(name)), { recursive: true, force: true }); } catch {}
   }
+  state.torrents = state.torrents.filter((t) => t.hash !== hash);
+  flushState(); // synchronous: a restart must not resurrect a deleted torrent
+  try { await fsp.unlink(path.join(DATA_DIR, 'torrents', hash + '.torrent')); } catch {}
+}
+// ---------- auto-delete after download (VPS disk is tight) ----------
+// Once the user has fully downloaded a torrent to their device (whole ZIP,
+// the only file, or every file one by one) it is deleted from the VPS right
+// away. Vault (keep) torrents are exempt; the 7-day expiry stays as backstop.
+const activeTransfers = new Map(); // hash -> in-flight file/ZIP downloads
+const pendingAutoDelete = new Map(); // hash -> reason (waiting for transfers to end)
+const deleting = new Set(); // hashes being auto-deleted right now
+function transferStarted(hash) {
+  activeTransfers.set(hash, (activeTransfers.get(hash) || 0) + 1);
+}
+function transferEnded(hash) {
+  const n = (activeTransfers.get(hash) || 1) - 1;
+  if (n > 0) { activeTransfers.set(hash, n); return; }
+  activeTransfers.delete(hash);
+  const reason = pendingAutoDelete.get(hash);
+  if (reason) maybeAutoDelete(hash, reason);
+}
+async function maybeAutoDelete(hash, reason) {
+  const e = entry(hash);
+  if (!e || e.keep) { pendingAutoDelete.delete(hash); return; } // Vault = exempt
+  if ((activeTransfers.get(hash) || 0) > 0) { // never yank files mid-transfer
+    pendingAutoDelete.set(hash, reason);
+    console.log('[seedplay] auto-delete deferred (transfer in progress)', hash, '-', reason);
+    return;
+  }
+  if (deleting.has(hash)) return;
+  deleting.add(hash);
+  pendingAutoDelete.delete(hash);
+  console.log('[seedplay] auto-deleting', hash, '-', reason);
+  try { await removeTorrent(hash, true); }
+  catch (err) { console.error('[seedplay] auto-delete failed', hash, err.message); }
+  finally { deleting.delete(hash); }
+}
+function noteFileDownloaded(hash, idx, fileCount) {
+  const e = entry(hash);
+  if (!e || e.keep) return; // Vault torrents are never auto-deleted
+  if (!Array.isArray(e.downloadedFiles)) e.downloadedFiles = [];
+  if (!e.downloadedFiles.includes(idx)) {
+    e.downloadedFiles.push(idx);
+    e.downloadedFiles.sort((a, b) => a - b);
+    flushState(); // synchronous: tracking must survive an immediate restart
+  }
+  console.log('[seedplay] file fully downloaded', hash, `file ${idx + 1}/${fileCount}`,
+    `(${e.downloadedFiles.length}/${fileCount} files downloaded)`);
+  if (fileCount > 0 && e.downloadedFiles.length >= fileCount)
+    maybeAutoDelete(hash, fileCount === 1
+      ? 'only file fully downloaded to device'
+      : 'all files fully downloaded to device');
+}
+function noteZipDownloaded(hash) {
+  const e = entry(hash);
+  if (!e || e.keep) return;
+  maybeAutoDelete(hash, 'ZIP fully downloaded to device');
 }
 async function expireOld() {
   const now = Date.now();
@@ -223,6 +290,8 @@ function readBody(req, limit) {
   });
 }
 async function handleAdd(req, res, source, hash) {
+  if (deleting.has(hash))
+    return json(res, 409, { error: 'This torrent is being deleted. Wait a few seconds and add it again.' });
   if (entry(hash) && live.has(hash)) return json(res, 200, { ok: true, hash, duplicate: true });
   const { free } = disk();
   if (free !== null && free < 500 * 1024 ** 2)
@@ -233,13 +302,14 @@ async function handleAdd(req, res, source, hash) {
   const prev = entry(hash);
   state.torrents = state.torrents.filter((t) => t.hash !== hash);
   state.torrents.push({ hash, magnet: typeof source === 'string' ? source : (prev && prev.magnet) || null,
-    addedAt: Date.now(), paused: false, keep: !!(prev && prev.keep) });
+    addedAt: Date.now(), paused: false, keep: !!(prev && prev.keep),
+    downloadedFiles: prev && Array.isArray(prev.downloadedFiles) ? prev.downloadedFiles : [] });
   saveState();
   addTorrent(source, hash);
   return json(res, 201, { ok: true, hash });
 }
 
-function streamFile(req, res, torrent, file, download) {
+function streamFile(req, res, torrent, file, download, hash, idx) {
   // Prioritise the pieces of the file being downloaded, when the API allows.
   try {
     const pieceLength = torrent.pieceLength;
@@ -272,26 +342,61 @@ function streamFile(req, res, torrent, file, download) {
     code = 206;
     headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
   }
-  headers['Content-Length'] = end - start + 1;
+  headers['Content-Length'] = Math.max(0, end - start + 1);
   res.writeHead(code, headers);
-  if (req.method === 'HEAD') return res.end();
+  if (req.method === 'HEAD') return res.end(); // HEAD never counts as downloaded
+  // Auto-delete counts only a download (attachment) whose response runs
+  // through the end of the file and finishes without the client aborting.
+  // A resume tail (Range to EOF) counts; a partial/aborted transfer doesn't.
+  const countsAsDownloaded = download && end === size - 1;
+  const expected = Math.max(0, end - start + 1);
+  let sent = 0, failed = false, settled = false;
+  transferStarted(hash);
+  const settle = (complete) => {
+    if (settled) return;
+    settled = true;
+    transferEnded(hash);
+    if (complete && countsAsDownloaded) noteFileDownloaded(hash, idx, torrent.files.length);
+  };
+  if (size === 0) { // empty file: nothing to stream
+    res.on('finish', () => settle(!failed));
+    res.on('close', () => settle(false));
+    return res.end();
+  }
   const stream = file.createReadStream({ start, end });
-  stream.on('error', () => res.destroy());
-  req.on('close', () => stream.destroy());
+  stream.on('data', (chunk) => { sent += chunk.length; });
+  stream.on('error', () => { failed = true; res.destroy(); settle(false); });
+  req.on('close', () => { if (!res.writableFinished) { failed = true; stream.destroy(); } });
+  res.on('finish', () => settle(!failed && sent === expected));
+  res.on('close', () => settle(false)); // aborted before finish
   stream.pipe(res);
 }
 
-function streamZip(req, res, torrent) {
+function streamZip(req, res, torrent, hash) {
   cors(res);
   res.writeHead(200, {
     'Content-Type': 'application/zip',
     'Content-Disposition': `attachment; filename="${safeName(torrent.name || 'torrent')}.zip"`,
     'Cache-Control': 'private, no-store',
   });
-  if (req.method === 'HEAD') return res.end();
+  if (req.method === 'HEAD') return res.end(); // HEAD never counts as downloaded
   const archive = archiver('zip', { store: true }); // store: media doesn't compress; saves VPS CPU
-  archive.on('error', () => res.destroy());
-  req.on('close', () => archive.destroy());
+  // Auto-delete only when the whole archive was produced AND the response
+  // finished without the client aborting mid-download.
+  let archiveEnded = false, failed = false, settled = false;
+  transferStarted(hash);
+  const settle = (complete) => {
+    if (settled) return;
+    settled = true;
+    transferEnded(hash);
+    if (complete) noteZipDownloaded(hash);
+  };
+  archive.on('end', () => { archiveEnded = true; });
+  archive.on('error', () => { failed = true; res.destroy(); settle(false); });
+  archive.on('warning', (err) => { if (err.code !== 'ENOENT') console.error('[seedplay] zip warning', err.message); });
+  req.on('close', () => { if (!res.writableFinished) { failed = true; archive.destroy(); } });
+  res.on('finish', () => settle(!failed && archiveEnded));
+  res.on('close', () => settle(false)); // aborted before finish
   archive.pipe(res);
   for (const f of torrent.files) archive.append(f.createReadStream(), { name: f.path });
   archive.finalize();
@@ -314,14 +419,14 @@ const server = http.createServer(async (req, res) => {
     if ((m = /^\/file\/([a-f0-9]{40})\/(\d+)$/.exec(p)) && ['GET', 'HEAD'].includes(req.method)) {
       const [, hash, idx] = m;
       const t = live.get(hash);
-      if (!t || !t.files[Number(idx)]) return json(res, 404, { error: 'File not found (metadata may still be loading)' });
-      return streamFile(req, res, t, t.files[Number(idx)], url.searchParams.get('download') === '1');
+      if (!t || !t.files[Number(idx)] || deleting.has(hash)) return json(res, 404, { error: 'File not found (metadata may still be loading)' });
+      return streamFile(req, res, t, t.files[Number(idx)], url.searchParams.get('download') === '1', hash, Number(idx));
     }
     if ((m = /^\/zip\/([a-f0-9]{40})$/.exec(p)) && ['GET', 'HEAD'].includes(req.method)) {
       const hash = m[1];
       const t = live.get(hash);
-      if (!t || !t.files.length) return json(res, 404, { error: 'Torrent not found or metadata not ready' });
-      return streamZip(req, res, t);
+      if (!t || !t.files.length || deleting.has(hash)) return json(res, 404, { error: 'Torrent not found or metadata not ready' });
+      return streamZip(req, res, t, hash);
     }
 
     if (p === '/api/torrents' && req.method === 'GET') {
