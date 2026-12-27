@@ -1,4 +1,4 @@
-# SeedPlay v1.0.0
+# SeedPlay v1.0.1
 
 Your private torrent **download manager** (like webtor.io, but yours):
 paste a magnet link → your VPS downloads it → you download the files
@@ -62,5 +62,6 @@ download; then tap **Download** on any file, or **Download all (ZIP)**.
 `DOWNLOADS_DIR`, `DATA_DIR`, `PORT` (8791).
 
 ## Changelog
+- **v1.0.1** — 2026-12-27: installer auto-installs Node.js 20 if missing.
 - **v1.0.0** — 2026-12-27: first release (download manager, signed
   file/ZIP downloads, guards, auto-expiry, PWA shell).

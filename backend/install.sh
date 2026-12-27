@@ -8,8 +8,22 @@ DIR="${SEEDPLAY_DIR:-/opt/seedplay}"
 PORT="${SEEDPLAY_PORT:-8791}"
 
 echo "== SeedPlay install/update in $DIR =="
-command -v node >/dev/null || { echo "Node.js 18+ is required. Install it first: https://nodejs.org"; exit 1; }
 command -v git  >/dev/null || { echo "git is required."; exit 1; }
+
+# Node.js 18+ required — install Node 20 LTS automatically on Debian/Ubuntu.
+node_major() { node -v 2>/dev/null | sed -E 's/^v([0-9]+).*/\1/'; }
+if ! command -v node >/dev/null || [ "$(node_major)" -lt 18 ] 2>/dev/null; then
+  if command -v apt-get >/dev/null; then
+    echo "Installing Node.js 20 LTS..."
+    apt-get update -qq
+    apt-get install -y -qq curl ca-certificates gnupg >/dev/null
+    curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+    apt-get install -y nodejs
+  else
+    echo "Node.js 18+ is required and apt-get was not found. Install Node first: https://nodejs.org"; exit 1
+  fi
+fi
+echo "Node $(node -v), npm $(npm -v)"
 
 if [ -d "$DIR/.git" ]; then
   git -C "$DIR" pull --ff-only
