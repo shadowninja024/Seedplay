@@ -5,17 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>SeedPlay — your personal torrent downloader</title>
 <meta name="description" content="Paste a magnet link, your server downloads it, then download the files to your phone or PC.">
-<meta name="theme-color" content="#0a0a2e">
+<meta name="theme-color" content="#0a0f1a">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<div class="bg" aria-hidden="true"><i class="orb o1"></i><i class="orb o2"></i><i class="orb o3"></i></div>
 <header class="top">
   <div class="brand">
     <img src="icon.svg" alt="" width="40" height="40">
-    <div class="brandText"><h1>Seed<span>Play</span></h1><span class="badge">v1.2.0</span></div>
+    <div class="brandText"><h1>Seed<span>Play</span></h1><span class="badge">v1.2.1</span></div>
   </div>
   <div class="status"><span id="dot" class="dot off" title="Backend status"></span><span id="statusText">Not connected</span>
     <button id="settingsBtn" class="btn ghost" type="button">⚙ Settings</button></div>
@@ -54,14 +53,14 @@
       <button type="button" class="chip" data-filter="downloading">Downloading</button>
       <button type="button" class="chip" data-filter="done">Done</button>
     </div>
-    <div id="library"><div class="empty"><div class="emptyGlow"></div>
+    <div id="library"><div class="empty">
       <p class="muted">No torrents yet.</p></div></div>
   </section>
 </main>
 
 <footer>
-  <details class="changelog"><summary>Changelog · v1.2.0</summary>
-    <p>v1.2.0 — 2026-12-27 · Dynamic UI, Vault, Library pins, minimal layout. v1.1.0 fresh-VPS installer · v1.0.0 first release.</p>
+  <details class="changelog"><summary>Changelog · v1.2.1</summary>
+    <p>v1.2.1 — 2026-12-27 · Clean navy/blue colours. v1.2.0 Dynamic UI, Vault, Library pins, minimal layout. v1.1.0 fresh-VPS installer · v1.0.0 first release.</p>
   </details>
 </footer>
 <script src="app.js"></script>

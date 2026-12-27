@@ -1,4 +1,4 @@
-# SeedPlay v1.2.0
+# SeedPlay v1.2.1
 
 Your private torrent **download manager** — like webtor.io, but yours,
 with no ads, no speed cap and no subscription:
@@ -317,6 +317,7 @@ Then delete the Pages project in Cloudflare if you want the site gone too.
 
 ## Changelog
 
+- **v1.2.1** — 2026-12-27: clean navy/blue colour palette.
 - **v1.2.0** — 2026-12-27: dynamic Webtor-style minimal UI (live
   Swarm → VPS cache → You flow, speed sparklines, filter chips),
   Vault (keep forever, no auto-expiry), Library pins, download

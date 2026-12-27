@@ -92,7 +92,7 @@ function render() {
   const box = $('library'); box.textContent = '';
   const list = visibleTorrents();
   if (!list.length) {
-    const empty = el('div', 'empty'); empty.append(el('div', 'emptyGlow'));
+    const empty = el('div', 'empty');
     if (torrents.length) {
       empty.append(el('p', 'muted', 'No matches.'));
     } else {
@@ -106,10 +106,10 @@ function render() {
 function posterFor(t) {
   const words = t.name.replace(/[^a-zA-Z0-9 ]/g, ' ').split(/\s+/).filter(Boolean);
   const initials = (words.slice(0, 2).map((w) => w[0]).join('') || 'SP').toUpperCase();
-  const hue = parseInt((t.hash || '0').slice(0, 4), 16) % 360;
+  const hue = 205 + (parseInt((t.hash || '0').slice(0, 4), 16) % 26); // subtle blue-grey variation only
   const poster = el('div', 'poster');
   poster.style.background =
-    `linear-gradient(155deg,hsl(${hue} 85% 58%),hsl(${(hue + 70) % 360} 85% 42%) 60%,hsl(${(hue + 140) % 360} 80% 34%))`;
+    `linear-gradient(155deg,hsl(${hue} 32% 30%),hsl(${hue + 8} 36% 20%) 65%,hsl(${hue + 14} 40% 15%))`;
   poster.append(el('span', null, initials));
   poster.append(el('small', null, t.done ? 'READY' : t.paused ? 'PAUSED' : ''));
   return poster;
@@ -139,13 +139,13 @@ function drawSpark(canvas, hist) {
   const pts = hist.map((v, i) => [hist.length === 1 ? w : (i / (hist.length - 1)) * w,
                                   h - 3 - (v / max) * (h - 8)]);
   const grad = ctx.createLinearGradient(0, 0, w, 0);
-  grad.addColorStop(0, '#7c5cff'); grad.addColorStop(0.55, '#ff4ecd'); grad.addColorStop(1, '#22d3ee');
+  grad.addColorStop(0, '#4da3ff'); grad.addColorStop(1, '#2dd4bf');
   ctx.beginPath();
   pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
   ctx.strokeStyle = grad; ctx.lineWidth = 2.2; ctx.lineJoin = 'round'; ctx.stroke();
   ctx.lineTo(w, h); ctx.lineTo(0, h); ctx.closePath();
   const fill = ctx.createLinearGradient(0, 0, 0, h);
-  fill.addColorStop(0, 'rgba(255,78,205,.32)'); fill.addColorStop(1, 'rgba(124,92,255,0)');
+  fill.addColorStop(0, 'rgba(77,163,255,.28)'); fill.addColorStop(1, 'rgba(77,163,255,0)');
   ctx.fillStyle = fill; ctx.fill();
 }
 
