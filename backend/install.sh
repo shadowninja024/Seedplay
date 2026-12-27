@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SeedPlay VPS installer — idempotent. Safe to re-run for updates.
-# Preserves token, config and downloads. Touches only seedplay services.
+# Preserves config and downloads. Touches only seedplay services.
 set -euo pipefail
 
 REPO="${SEEDPLAY_REPO:-https://github.com/shadowninja024/Seedplay.git}"
@@ -46,12 +46,6 @@ mkdir -p "$DIR/backend/data" "$DIR/backend/downloads"
 cd "$DIR/backend"
 npm install --omit=dev --no-audit --no-fund
 
-# token: generate once, keep forever
-if [ ! -s "$DIR/backend/data/token.txt" ]; then
-  node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))" > "$DIR/backend/data/token.txt"
-  chmod 600 "$DIR/backend/data/token.txt"
-fi
-TOKEN="$(cat "$DIR/backend/data/token.txt")"
 
 NODE_BIN="$(command -v node)"
 cat > /etc/systemd/system/seedplay.service <<EOF
@@ -133,7 +127,9 @@ fi
 echo
 echo "================ SeedPlay ready ================"
 echo "Backend URL : ${URL:-'(get it: journalctl -u seedplay-tunnel | grep trycloudflare)'}"
-echo "Token       : $TOKEN"
-echo "Paste both into the website Settings, then tap Test connection."
+echo "Add this URL as the BACKEND_URL secret in Cloudflare"
+echo "(Workers & Pages -> seedplay -> Settings -> Variables and Secrets),"
+echo "and set a DOWNLOAD_PIN secret (your 6-digit PIN) there too."
+echo "Keep this URL private: anyone who knows it can bypass the PIN."
 echo "Note: quick-tunnel URLs change when the tunnel restarts."
 echo "Logs: journalctl -u seedplay -f"

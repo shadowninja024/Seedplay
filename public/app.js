@@ -1,9 +1,5 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
-const store = {
-  get url() { return (localStorage.getItem('seedplay.url') || '').replace(/\/+$/, ''); },
-  get token() { return localStorage.getItem('seedplay.token') || ''; },
-};
 let torrents = [], expanded = new Set(), openMenu = null, pollTimer = null;
 let chipFilter = 'all', diskFree = null, diskTotal = null;
 const speedHist = new Map(); // hash -> [downSpeed,...]
@@ -34,24 +30,20 @@ function btn(label, cls, fn, title) { const b = el('button', 'btn small ' + (cls
   if (title) b.title = title; b.addEventListener('click', fn); return b; }
 
 async function api(path, opts = {}) {
-  if (!store.url) throw new Error('Set your backend URL in Settings first.');
-  const r = await fetch(store.url + path, { ...opts,
-    headers: { Authorization: 'Bearer ' + store.token, ...(opts.headers || {}) } });
+  const r = await fetch(path, { ...opts, headers: { ...(opts.headers || {}) } });
   let data = null; try { data = await r.json(); } catch {}
-  if (!r.ok) throw new Error((data && data.error) || ('Server error ' + r.status));
+  if (!r.ok) { const e = new Error((data && data.error) || ('Server error ' + r.status));
+    e.status = r.status; throw e; }
   return data;
 }
 function setStatus(on, text) { $('dot').className = 'dot ' + (on ? 'on' : 'off'); $('statusText').textContent = text; }
 
 async function refresh() {
-  if (!store.url || !store.token) { setStatus(false, 'Not connected'); return; }
   try {
     const data = await api('/api/torrents');
     torrents = data.torrents;
     diskFree = data.diskFree; diskTotal = data.diskTotal;
     setStatus(true, 'Connected');
-    if (diskTotal) $('diskInfo').textContent =
-      `Server disk: ${fmtBytes(diskTotal - diskFree)} used of ${fmtBytes(diskTotal)} (${fmtBytes(diskFree)} free)`;
     for (const t of torrents) {
       const h = speedHist.get(t.hash) || [];
       h.push(t.down || 0); if (h.length > 40) h.shift();
@@ -64,9 +56,51 @@ function startPolling() { stopPolling(); pollTimer = setInterval(() => { if (!do
 function stopPolling() { if (pollTimer) clearInterval(pollTimer); }
 
 
-async function signedLink(hash, i) {
-  const d = await api(`/api/torrents/${hash}/files/${i}/link`);
-  return { download: store.url + d.download };
+// ---------- download PIN (asked only when downloading) ----------
+let pinResolve = null, pinReject = null;
+function askPin() {
+  return new Promise((resolve, reject) => {
+    pinResolve = resolve; pinReject = reject;
+    $('pinError').textContent = ''; $('pinInput').value = '';
+    $('pinModal').classList.remove('hidden');
+    setTimeout(() => $('pinInput').focus(), 60);
+  });
+}
+function closePin(err) {
+  $('pinModal').classList.add('hidden');
+  const res = pinResolve, rej = pinReject; pinResolve = pinReject = null;
+  if (err) { if (rej) rej(err); } else if (res) res();
+}
+async function unlockPin() {
+  const pin = $('pinInput').value.trim();
+  if (!/^[0-9]{6}$/.test(pin)) { $('pinError').textContent = 'Enter 6 digits.'; return; }
+  $('pinUnlock').disabled = true;
+  try {
+    const r = await fetch('/api/pin/verify', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || ('Server error ' + r.status));
+    closePin(null); // unlock cookie set by the Worker (30 min)
+  } catch (e) { $('pinError').textContent = e.message; $('pinInput').value = ''; $('pinInput').focus(); }
+  finally { $('pinUnlock').disabled = false; }
+}
+$('pinUnlock').addEventListener('click', unlockPin);
+$('pinCancel').addEventListener('click', () => closePin(new Error('cancelled')));
+$('pinInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') unlockPin(); });
+$('pinInput').addEventListener('input', (e) => {
+  e.target.value = e.target.value.replace(/[^0-9]/g, '').slice(0, 6);
+  if (e.target.value.length === 6) unlockPin();
+});
+async function ensureUnlocked() {
+  try {
+    const d = await fetch('/api/pin/status').then((r) => r.json());
+    if (d.unlocked) return;
+  } catch {}
+  await askPin();
+}
+async function downloadLink(hash, i) {
+  await ensureUnlocked();
+  return `${location.origin}/file/${hash}/${i}?download=1`;
 }
 async function copyText(t) {
   try { await navigator.clipboard.writeText(t); return true; }
@@ -229,22 +263,26 @@ function actionsFor(t, state) {
   if (t.files.length) actions.append(btn(expanded.has(t.hash) ? 'Hide files' : `Files (${t.files.length})`, '', () => {
     expanded.has(t.hash) ? expanded.delete(t.hash) : expanded.add(t.hash); render(); }));
   if (t.files.length > 1) actions.append(btn('⬇ ZIP', '', async () => {
-    try { const d = await api(`/api/torrents/${t.hash}/zip-link`); location.href = store.url + d.zip; }
-    catch (e) { alert(e.message); } }, 'Download whole torrent as ZIP'));
+    try { await ensureUnlocked(); location.href = `/zip/${t.hash}`; }
+    catch (e) { if (e.message !== 'cancelled') alert(e.message); } },
+    'Download whole torrent as ZIP'));
   actions.append(btn(t.paused ? '▶ Resume' : '⏸ Pause', '', async () => {
     try { await api(`/api/torrents/${t.hash}/${t.paused ? 'resume' : 'pause'}`, { method: 'POST' }); refresh(); }
     catch (e) { alert(e.message); } }));
   actions.append(el('span', 'spacer'));
   actions.append(btn('⬇ .torrent', 'icon', async () => {
     try {
-      const r = await fetch(`${store.url}/api/torrents/${t.hash}/torrent-file`,
-        { headers: { Authorization: 'Bearer ' + store.token } });
-      if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || 'Not available yet'); }
+      await ensureUnlocked();
+      let r = await fetch(`/api/torrents/${t.hash}/torrent-file`);
+      if (r.status === 401) { await askPin(); r = await fetch(`/api/torrents/${t.hash}/torrent-file`); }
+      if (!r.ok) { const d = await r.json().catch(() => ({}));
+        throw new Error(d.error || 'Not available yet'); }
+      const blob = await r.blob();
       const a = document.createElement('a');
-      a.href = URL.createObjectURL(await r.blob());
+      a.href = URL.createObjectURL(blob);
       a.download = t.name.replace(/["\r\n/\\]/g, '_').slice(0, 120) + '.torrent';
       a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-    } catch (e) { alert(e.message); } }, 'Download .torrent file'));
+    } catch (e) { if (e.message !== 'cancelled') alert(e.message); } }, 'Download .torrent file'));
   const copyBtn = btn('🔗', 'icon', async (ev) => {
     if (!t.magnet) return;
     if (await copyText(t.magnet)) { ev.currentTarget.textContent = '✓';
@@ -283,12 +321,14 @@ function fileRow(t, f) {
   row.append(name);
   const btns = el('div', 'fbtns');
   btns.append(btn('⬇ Download', 'primary', async () => {
-    try { location.href = (await signedLink(t.hash, f.i)).download; } catch (err) { alert(err.message); } }));
+    try { location.href = await downloadLink(t.hash, f.i); }
+    catch (err) { if (err.message !== 'cancelled') alert(err.message); } }));
   btns.append(btn('Copy link', '', async (ev) => {
-    try { if (await copyText((await signedLink(t.hash, f.i)).download)) {
-      ev.currentTarget.textContent = 'Copied ✓ (6h)';
+    try { if (await copyText(await downloadLink(t.hash, f.i))) {
+      ev.currentTarget.textContent = 'Copied ✓';
       setTimeout(() => { ev.currentTarget.textContent = 'Copy link'; }, 2200); } }
-    catch (err) { alert(err.message); } }, 'Copy signed download link (works 6 hours)'));
+    catch (err) { if (err.message !== 'cancelled') alert(err.message); }
+  }, 'Copy download link (PIN required)'));
   row.append(btns);
   return row;
 }
@@ -332,32 +372,7 @@ $('chips').addEventListener('click', (e) => {
   render();
 });
 
-// ---------- settings (gear button only; never auto-opened) ----------
-$('settingsBtn').addEventListener('click', () => $('settings').classList.toggle('hidden'));
-$('saveSettings').addEventListener('click', () => {
-  localStorage.setItem('seedplay.url', $('backendUrl').value.trim().replace(/\/+$/, ''));
-  localStorage.setItem('seedplay.token', $('backendToken').value.trim());
-  $('testResult').textContent = 'Saved ✓'; refresh();
-});
-$('testSettings').addEventListener('click', async () => {
-  const url = $('backendUrl').value.trim().replace(/\/+$/, '');
-  const token = $('backendToken').value.trim();
-  $('testResult').textContent = 'Testing…';
-  try {
-    const h = await fetch(url + '/api/health').then((r) => r.json());
-    if (!h.ok) throw new Error('health check failed');
-    const r = await fetch(url + '/api/torrents', { headers: { Authorization: 'Bearer ' + token } });
-    if (r.status === 401) throw new Error('server reached, but the token is wrong');
-    if (!r.ok) throw new Error('server error ' + r.status);
-    localStorage.setItem('seedplay.url', url); localStorage.setItem('seedplay.token', token);
-    $('testResult').textContent = `✓ Connected (backend v${h.version})`;
-    refresh();
-  } catch (e) { $('testResult').textContent = '✗ ' + (e.message === 'Failed to fetch'
-    ? 'could not reach that URL — check the tunnel is running and the URL is fresh' : e.message); }
-});
-
 // init
-$('backendUrl').value = store.url; $('backendToken').value = store.token;
 refresh(); startPolling();
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

@@ -1,15 +1,14 @@
-// SeedPlay backend v1.2.1 — single-user torrent download manager for a small VPS.
+// SeedPlay backend v1.3.0 — single-user torrent download manager for a small VPS.
 // Light by design: no transcoding, no database, state in one JSON file.
 import http from 'node:http';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import WebTorrent from 'webtorrent';
 import archiver from 'archiver';
 
-const VERSION = '1.2.1';
+const VERSION = '1.3.0';
 const __dir = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8791);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -18,22 +17,11 @@ const DOWNLOADS_DIR = process.env.DOWNLOADS_DIR || path.join(__dir, 'downloads')
 const MAX_BYTES = Number(process.env.MAX_TORRENT_GB || 50) * 1024 ** 3;
 const MAX_ACTIVE = Number(process.env.MAX_ACTIVE || 3);
 const EXPIRY_MS = Number(process.env.EXPIRY_DAYS || 7) * 86400e3;
-const LINK_TTL_MS = 6 * 3600e3;
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(path.join(DATA_DIR, 'torrents'), { recursive: true });
 fs.mkdirSync(DOWNLOADS_DIR, { recursive: true });
 
-function loadToken() {
-  if (process.env.SEEDPLAY_TOKEN) return process.env.SEEDPLAY_TOKEN.trim();
-  const f = path.join(DATA_DIR, 'token.txt');
-  if (fs.existsSync(f)) return fs.readFileSync(f, 'utf8').trim();
-  const t = crypto.randomBytes(24).toString('base64url');
-  fs.writeFileSync(f, t + '\n', { mode: 0o600 });
-  console.log('[seedplay] Generated token (saved to data/token.txt):', t);
-  return t;
-}
-const TOKEN = loadToken();
 const startedAt = Date.now();
 
 // ---------- state ----------
@@ -61,24 +49,6 @@ const live = new Map(); // hash -> torrent (webtorrent v3 lookup is async; track
 client.on('error', (e) => console.error('[webtorrent]', e.message));
 
 // ---------- helpers ----------
-const sha = (s) => crypto.createHash('sha256').update(String(s)).digest();
-function tokenOk(given) {
-  if (!given) return false;
-  return crypto.timingSafeEqual(sha(given), sha(TOKEN));
-}
-function sign(payload) {
-  return crypto.createHmac('sha256', 'seedplay-link:' + TOKEN).update(payload).digest('hex');
-}
-function signedParams(payload) {
-  const exp = Date.now() + LINK_TTL_MS;
-  return `exp=${exp}&sig=${sign(payload + ':' + exp)}`;
-}
-function sigOk(payload, exp, sig) {
-  if (!exp || !sig || Number(exp) < Date.now()) return false;
-  const expected = sign(payload + ':' + exp);
-  return sig.length === expected.length &&
-    crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
-}
 function disk() {
   try {
     const s = fs.statfsSync(DOWNLOADS_DIR);
@@ -234,7 +204,7 @@ setInterval(expireOld, 3600e3).unref();
 function cors(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,HEAD,POST,DELETE,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type,Range');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Range');
   res.setHeader('Access-Control-Expose-Headers', 'Content-Range,Content-Length,Accept-Ranges,Content-Disposition');
   res.setHeader('X-Content-Type-Options', 'nosniff');
 }
@@ -252,8 +222,6 @@ function readBody(req, limit) {
     req.on('error', reject);
   });
 }
-const authed = (req) => tokenOk((req.headers.authorization || '').replace(/^Bearer\s+/i, ''));
-
 async function handleAdd(req, res, source, hash) {
   if (entry(hash) && live.has(hash)) return json(res, 200, { ok: true, hash, duplicate: true });
   const { free } = disk();
@@ -341,27 +309,20 @@ const server = http.createServer(async (req, res) => {
         torrents: live.size, diskFree: d.free, diskTotal: d.total });
     }
 
-    // signed download links (no bearer needed: browsers/download managers can't send headers)
+    // downloads (PIN gate lives in the Cloudflare Worker in front)
     let m;
     if ((m = /^\/file\/([a-f0-9]{40})\/(\d+)$/.exec(p)) && ['GET', 'HEAD'].includes(req.method)) {
       const [, hash, idx] = m;
-      const ok = authed(req) || sigOk(`file:${hash}:${idx}`, url.searchParams.get('exp'), url.searchParams.get('sig'));
-      if (!ok) return json(res, 401, { error: 'Invalid or expired link' });
       const t = live.get(hash);
       if (!t || !t.files[Number(idx)]) return json(res, 404, { error: 'File not found (metadata may still be loading)' });
       return streamFile(req, res, t, t.files[Number(idx)], url.searchParams.get('download') === '1');
     }
     if ((m = /^\/zip\/([a-f0-9]{40})$/.exec(p)) && ['GET', 'HEAD'].includes(req.method)) {
       const hash = m[1];
-      const ok = authed(req) || sigOk(`zip:${hash}`, url.searchParams.get('exp'), url.searchParams.get('sig'));
-      if (!ok) return json(res, 401, { error: 'Invalid or expired link' });
       const t = live.get(hash);
       if (!t || !t.files.length) return json(res, 404, { error: 'Torrent not found or metadata not ready' });
       return streamZip(req, res, t);
     }
-
-    // everything below needs the bearer token
-    if (!authed(req)) return json(res, 401, { error: 'Wrong or missing token' });
 
     if (p === '/api/torrents' && req.method === 'GET') {
       const d = disk();
@@ -383,10 +344,7 @@ const server = http.createServer(async (req, res) => {
         const { default: parseTorrent } = await import('parse-torrent').catch(() => ({ default: null }));
         if (parseTorrent) hash = (await parseTorrent(body)).infoHash;
       } catch {}
-      if (!hash) { // fall back: let webtorrent parse it, hash unknown until metadata
-        hash = crypto.createHash('sha1').update(body).digest('hex'); // placeholder replaced below if possible
-        return json(res, 400, { error: 'Could not parse that .torrent file.' });
-      }
+      if (!hash) return json(res, 400, { error: 'Could not parse that .torrent file.' });
       // keep the .torrent bytes so restart does not need peers for metadata
       fs.writeFileSync(path.join(DATA_DIR, 'torrents', hash + '.torrent'), body);
       return handleAdd(req, res, body, hash.toLowerCase());
@@ -425,17 +383,6 @@ const server = http.createServer(async (req, res) => {
         'Content-Disposition': `attachment; filename="${safeName((e && e.name) || m[1])}.torrent"`,
         'Content-Length': bytes.length, 'Cache-Control': 'private, no-store' });
       return res.end(bytes);
-    }
-    if ((m = /^\/api\/torrents\/([a-f0-9]{40})\/files\/(\d+)\/link$/.exec(p)) && req.method === 'GET') {
-      const [, hash, idx] = m;
-      const q = signedParams(`file:${hash}:${idx}`);
-      return json(res, 200, {
-        download: `/file/${hash}/${idx}?${q}&download=1`,
-        expiresInHours: 6,
-      });
-    }
-    if ((m = /^\/api\/torrents\/([a-f0-9]{40})\/zip-link$/.exec(p)) && req.method === 'GET') {
-      return json(res, 200, { zip: `/zip/${m[1]}?${signedParams(`zip:${m[1]}`)}`, expiresInHours: 6 });
     }
     return json(res, 404, { error: 'Not found' });
   } catch (err) {

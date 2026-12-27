@@ -14,24 +14,12 @@
 <header class="top">
   <div class="brand">
     <img src="icon.svg" alt="" width="40" height="40">
-    <div class="brandText"><h1>Seed<span>Play</span></h1><span class="badge">v1.2.1</span></div>
+    <div class="brandText"><h1>Seed<span>Play</span></h1><span class="badge">v1.3.0</span></div>
   </div>
-  <div class="status"><span id="dot" class="dot off" title="Backend status"></span><span id="statusText">Not connected</span>
-    <button id="settingsBtn" class="btn ghost" type="button">⚙ Settings</button></div>
+  <div class="status"><span id="dot" class="dot off" title="Backend status"></span><span id="statusText">Not connected</span></div>
 </header>
 
 <main>
-
-  <section id="settings" class="card hidden">
-    <label>Backend URL <input id="backendUrl" type="url" inputmode="url" placeholder="https://xxxx.trycloudflare.com" autocomplete="off"></label>
-    <label>Token <input id="backendToken" type="password" placeholder="Your SeedPlay token" autocomplete="off"></label>
-    <div class="row">
-      <button id="saveSettings" class="btn primary" type="button">Save</button>
-      <button id="testSettings" class="btn" type="button">Test connection</button>
-      <span id="testResult" class="muted" role="status"></span>
-    </div>
-    <p id="diskInfo" class="muted"></p>
-  </section>
 
   <section class="hero" id="addCard">
     <div class="addPill">
@@ -58,9 +46,22 @@
   </section>
 </main>
 
+<div id="pinModal" class="pinOverlay hidden" role="dialog" aria-modal="true" aria-label="Enter download PIN">
+  <div class="pinCard">
+    <h2>Enter PIN</h2>
+    <input id="pinInput" type="password" inputmode="numeric" autocomplete="one-time-code"
+      maxlength="6" pattern="[0-9]*" placeholder="••••••" aria-label="6-digit PIN">
+    <p id="pinError" class="pinError" role="status"></p>
+    <div class="row pinBtns">
+      <button id="pinCancel" class="btn" type="button">Cancel</button>
+      <button id="pinUnlock" class="btn primary" type="button">Unlock</button>
+    </div>
+  </div>
+</div>
+
 <footer>
-  <details class="changelog"><summary>Changelog · v1.2.1</summary>
-    <p>v1.2.1 — 2026-12-27 · Clean navy/blue colours. v1.2.0 Dynamic UI, Vault, Library pins, minimal layout. v1.1.0 fresh-VPS installer · v1.0.0 first release.</p>
+  <details class="changelog"><summary>Changelog · v1.3.0</summary>
+    <p>v1.3.0 — 2026-12-27 · 6-digit PIN only for downloads (Cloudflare secret), no setup screen. v1.2.1 Clean navy/blue colours. v1.2.0 Dynamic UI, Vault, Library pins, minimal layout. v1.1.0 fresh-VPS installer · v1.0.0 first release.</p>
   </details>
 </footer>
 <script src="app.js"></script>

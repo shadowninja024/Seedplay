@@ -1,0 +1,12 @@
+name = "seedplay"
+main = "worker/index.js"
+compatibility_date = "2025-01-01"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/api/*", "/file/*", "/zip/*"]
+
+# Secrets are set in the Cloudflare dashboard, never here:
+#   DOWNLOAD_PIN  - your 6-digit download PIN
+#   BACKEND_URL   - your VPS tunnel URL (https://xxxx.trycloudflare.com)
