@@ -5,33 +5,25 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>SeedPlay — your personal torrent downloader</title>
 <meta name="description" content="Paste a magnet link, your server downloads it, then download the files to your phone or PC.">
-<meta name="theme-color" content="#0b0e17">
+<meta name="theme-color" content="#0a0a2e">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+<div class="bg" aria-hidden="true"><i class="orb o1"></i><i class="orb o2"></i><i class="orb o3"></i></div>
 <header class="top">
   <div class="brand">
-    <img src="icon.svg" alt="" width="38" height="38">
-    <div><h1>SeedPlay</h1><span class="badge">v1.1.0</span></div>
+    <img src="icon.svg" alt="" width="40" height="40">
+    <div class="brandText"><h1>Seed<span>Play</span></h1><span class="badge">v1.2.0</span></div>
   </div>
   <div class="status"><span id="dot" class="dot off" title="Backend status"></span><span id="statusText">Not connected</span>
     <button id="settingsBtn" class="btn ghost" type="button">⚙ Settings</button></div>
 </header>
 
 <main>
-  <section id="setup" class="card setup hidden">
-    <h2>Connect your server (one time)</h2>
-    <ol>
-      <li>Install the backend on your VPS (one command — see the repo README).</li>
-      <li>Copy the tunnel URL it prints and your token.</li>
-      <li>Paste both in <button class="linklike" id="setupSettings" type="button">Settings</button> and tap <b>Test connection</b>.</li>
-    </ol>
-  </section>
 
   <section id="settings" class="card hidden">
-    <h2>Settings</h2>
     <label>Backend URL <input id="backendUrl" type="url" inputmode="url" placeholder="https://xxxx.trycloudflare.com" autocomplete="off"></label>
     <label>Token <input id="backendToken" type="password" placeholder="Your SeedPlay token" autocomplete="off"></label>
     <div class="row">
@@ -40,39 +32,36 @@
       <span id="testResult" class="muted" role="status"></span>
     </div>
     <p id="diskInfo" class="muted"></p>
-    <p class="muted small">Stored only in this browser. Quick-tunnel URLs change when the tunnel restarts — paste the new one here if it stops connecting.</p>
   </section>
 
-  <section class="card" id="addCard">
-    <h2>Add torrent</h2>
-    <div class="row addrow">
-      <input id="magnet" type="text" placeholder="Paste magnet link or infohash…" autocomplete="off">
-      <button id="addBtn" class="btn primary" type="button">Add</button>
+  <section class="hero" id="addCard">
+    <div class="addPill">
+      <input id="magnet" type="text" placeholder="Paste magnet link or infohash…" autocomplete="off" aria-label="Magnet link or infohash">
+      <button id="addBtn" class="btn primary big" type="button">Add</button>
     </div>
-    <div id="drop" class="drop">Drop a .torrent file here, paste one, or
-      <label class="linklike">choose a file<input id="torrentFile" type="file" accept=".torrent" hidden></label>
+    <div id="drop" class="drop">Drop .torrent here or <label class="linklike">choose file<input id="torrentFile" type="file" accept=".torrent" hidden></label>
     </div>
     <p id="addMsg" class="muted" role="status"></p>
   </section>
 
-  <section class="card">
-    <div class="row spread"><h2>Library</h2>
-      <input id="filter" type="search" placeholder="Filter…" class="filter"></div>
-    <div id="library"><p class="muted" id="emptyMsg">Nothing here yet. Add a magnet link above.</p></div>
+  <section class="libraryWrap">
+    <div class="row libHead">
+      <input id="filter" type="search" placeholder="Filter…" class="filter" aria-label="Filter torrents"></div>
+    <div class="chips" id="chips" role="tablist" aria-label="Library filters">
+      <button type="button" class="chip active" data-filter="all">All</button>
+      <button type="button" class="chip" data-filter="library">★ Library</button>
+      <button type="button" class="chip" data-filter="vault">Vault</button>
+      <button type="button" class="chip" data-filter="downloading">Downloading</button>
+      <button type="button" class="chip" data-filter="done">Done</button>
+    </div>
+    <div id="library"><div class="empty"><div class="emptyGlow"></div>
+      <p class="muted">No torrents yet.</p></div></div>
   </section>
 </main>
 
 <footer>
-  <p class="muted small">SeedPlay is for files you have the right to download. It has no torrent search — you bring your own magnet links.</p>
-  <details class="changelog"><summary>Changelog</summary>
-    <p><b>v1.1.0</b> — 2026-12-27: fresh-VPS installer (auto git/curl/Node 20/cloudflared) + full step-by-step README.</p>
-    <p><b>v1.0.1</b> — 2026-12-27: VPS installer auto-installs Node.js 20 if missing.</p>
-    <p><b>v1.0.0</b> — 2026-12-27</p>
-    <ul>
-      <li>First release: magnet / infohash / .torrent add, library with live progress, pause/resume/remove.</li>
-      <li>Download individual files or a whole torrent as ZIP, via signed links (resume supported).</li>
-      <li>Token auth, size/active/disk guards, 7-day auto-expiry, restart restore.</li>
-    </ul>
+  <details class="changelog"><summary>Changelog · v1.2.0</summary>
+    <p>v1.2.0 — 2026-12-27 · Dynamic UI, Vault, Library pins, minimal layout. v1.1.0 fresh-VPS installer · v1.0.0 first release.</p>
   </details>
 </footer>
 <script src="app.js"></script>

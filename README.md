@@ -1,4 +1,4 @@
-# SeedPlay v1.1.0
+# SeedPlay v1.2.0
 
 Your private torrent **download manager** — like webtor.io, but yours,
 with no ads, no speed cap and no subscription:
@@ -160,19 +160,25 @@ On a second phone/PC, repeat Step C there once.
 1. **Add a torrent:** paste a magnet link (or 40-character infohash) and
    tap **Add**, or tap the file picker / drag-and-drop / paste a
    `.torrent` file.
-2. **Watch it download on the VPS:** the card shows progress %, peers,
-   download/upload speed and ETA. It refreshes every 2 seconds.
+2. **Watch it download on the VPS:** each card shows a live
+   **Swarm → VPS cache → You** flow (peers, speeds, cache %), a speed
+   sparkline, progress and ETA, updating every ~2 seconds. Filter with
+   the **All / Library / Vault / Downloading / Done** chips or search.
 3. **Download to your device:** expand the torrent's file list and tap
-   **Download** on any file, **Copy download link** to paste into a
-   download manager, or **Download all (ZIP)** for the whole torrent.
+   **Download** on any file, **Copy link** to paste into a download
+   manager, or **ZIP** for the whole torrent. Icon buttons download the
+   **.torrent** file and copy the **magnet link**.
    Downloads support resume (Range requests), so a dropped connection
    doesn't restart a big file from zero.
 4. **Pause / Resume / Remove / Delete:** buttons on each card.
    *Remove* keeps the downloaded files on the VPS; *Delete + files*
    erases them and frees the disk.
-5. **Automatic cleanup:** torrents are auto-deleted (with files) after
-   **7 days**, so the VPS disk never silently fills up. Download what
-   you need before then.
+5. **Vault & Library:** **Save to Vault** keeps a torrent forever (no
+   auto-expiry; stored on the server). **Add to library** pins it to the
+   top in this browser.
+6. **Automatic cleanup:** torrents not in the Vault are auto-deleted
+   (with files) after **7 days**, so the VPS disk never silently fills
+   up. Download what you need before then, or save it to the Vault.
 
 ### Built-in limits (protect your small VPS)
 
@@ -181,7 +187,7 @@ On a second phone/PC, repeat Step C there once.
 | Active torrents at once | 3 (extra adds are rejected with a message) |
 | Max size per torrent | 50 GB |
 | Disk check | Refuses adds that won't fit in free disk space |
-| Auto-expiry | 7 days |
+| Auto-expiry | 7 days (Vault torrents never expire) |
 | Download link lifetime | 6 hours (signed links; your token never appears in them) |
 | Backend RAM cap | 1.5 GB (systemd `MemoryMax`) |
 
@@ -311,6 +317,10 @@ Then delete the Pages project in Cloudflare if you want the site gone too.
 
 ## Changelog
 
+- **v1.2.0** — 2026-12-27: dynamic Webtor-style minimal UI (live
+  Swarm → VPS cache → You flow, speed sparklines, filter chips),
+  Vault (keep forever, no auto-expiry), Library pins, download
+  .torrent, copy magnet; setup card removed, settings behind gear only.
 - **v1.1.0** — 2026-12-27: fresh-VPS installer auto-installs git/curl,
   Node.js 20 and cloudflared; full step-by-step README.
 - **v1.0.1** — 2026-12-27: installer auto-installs Node.js 20 if missing.

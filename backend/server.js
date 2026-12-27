@@ -1,4 +1,4 @@
-// SeedPlay backend v1.1.0 — single-user torrent download manager for a small VPS.
+// SeedPlay backend v1.2.0 — single-user torrent download manager for a small VPS.
 // Light by design: no transcoding, no database, state in one JSON file.
 import http from 'node:http';
 import fs from 'node:fs';
@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import WebTorrent from 'webtorrent';
 import archiver from 'archiver';
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const __dir = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8791);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -38,7 +38,7 @@ const startedAt = Date.now();
 
 // ---------- state ----------
 const stateFile = path.join(DATA_DIR, 'state.json');
-let state = { torrents: [] }; // {hash, magnet, addedAt, paused, error?, name?}
+let state = { torrents: [] }; // {hash, magnet, addedAt, paused, keep, error?, name?}
 try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch {}
 if (!Array.isArray(state.torrents)) state = { torrents: [] };
 let saveTimer = null;
@@ -48,6 +48,11 @@ function saveState() {
     const tmp = stateFile + '.tmp';
     fs.writeFile(tmp, JSON.stringify(state, null, 2), () => fs.rename(tmp, stateFile, () => {}));
   }, 250);
+}
+function flushState() { // synchronous: shutdown must not lose keep/paused flags
+  clearTimeout(saveTimer);
+  try { fs.writeFileSync(stateFile + '.tmp', JSON.stringify(state, null, 2));
+        fs.renameSync(stateFile + '.tmp', stateFile); } catch {}
 }
 const entry = (hash) => state.torrents.find((t) => t.hash === hash);
 
@@ -127,6 +132,8 @@ function torrentJson(t) {
     eta: Number.isFinite(t.timeRemaining) && t.timeRemaining > 0 ? Math.round(t.timeRemaining / 1000) : null,
     peers: t.numPeers || 0, down: t.downloadSpeed || 0, up: t.uploadSpeed || 0,
     paused: !!e.paused, addedAt: e.addedAt || null, error: e.error || null,
+    keep: !!e.keep, magnet: e.magnet || t.magnetURI || null,
+    expiresAt: e.keep ? null : (e.addedAt ? e.addedAt + EXPIRY_MS : null),
     ready: !!t.ready, done: !!t.done,
     files: (t.files || []).map((f, i) => ({
       i, name: f.name, path: f.path, size: f.length,
@@ -141,6 +148,8 @@ function listJson() {
     if (!liveHashes.has(e.hash)) liveList.push({
       hash: e.hash, name: e.name || 'Unavailable', size: 0, downloaded: 0, progress: 0,
       eta: null, peers: 0, down: 0, up: 0, paused: !!e.paused, addedAt: e.addedAt,
+      keep: !!e.keep, magnet: e.magnet || null,
+      expiresAt: e.keep ? null : (e.addedAt ? e.addedAt + EXPIRY_MS : null),
       error: e.error || 'Not loaded', ready: false, done: false, files: [],
     });
   }
@@ -165,6 +174,7 @@ function addTorrent(source, hash, opts = {}) {
   torrent.on('metadata', () => {
     const e = entry(hash); if (!e) return;
     e.name = torrent.name;
+    if (!e.magnet && torrent.magnetURI) e.magnet = torrent.magnetURI;
     try { fs.writeFileSync(path.join(DATA_DIR, 'torrents', hash + '.torrent'), torrent.torrentFile); } catch {}
     if (torrent.length > MAX_BYTES) {
       e.error = `Too large: ${(torrent.length / 1024 ** 3).toFixed(1)} GB exceeds the ${(MAX_BYTES / 1024 ** 3)} GB limit. Removed.`;
@@ -202,7 +212,7 @@ async function removeTorrent(hash, deleteFiles) {
 async function expireOld() {
   const now = Date.now();
   for (const e of [...state.torrents]) {
-    if (e.addedAt && now - e.addedAt > EXPIRY_MS) {
+    if (!e.keep && e.addedAt && now - e.addedAt > EXPIRY_MS) {
       console.log('[seedplay] expiring', e.hash);
       await removeTorrent(e.hash, true);
     }
@@ -252,8 +262,10 @@ async function handleAdd(req, res, source, hash) {
   if (activeCount() >= MAX_ACTIVE)
     return json(res, 409, { error: `Already ${MAX_ACTIVE} active torrents (server limit). Pause or delete one first.` });
   // clear a previous error entry for the same hash so it can be retried
+  const prev = entry(hash);
   state.torrents = state.torrents.filter((t) => t.hash !== hash);
-  state.torrents.push({ hash, magnet: typeof source === 'string' ? source : null, addedAt: Date.now(), paused: false });
+  state.torrents.push({ hash, magnet: typeof source === 'string' ? source : (prev && prev.magnet) || null,
+    addedAt: Date.now(), paused: false, keep: !!(prev && prev.keep) });
   saveState();
   addTorrent(source, hash);
   return json(res, 201, { ok: true, hash });
@@ -392,6 +404,28 @@ const server = http.createServer(async (req, res) => {
       if (t) { if (e.paused) t.pause(); else t.resume(); }
       return json(res, 200, { ok: true, paused: e.paused });
     }
+    if ((m = /^\/api\/torrents\/([a-f0-9]{40})\/keep$/.exec(p)) && req.method === 'POST') {
+      const e = entry(m[1]);
+      if (!e) return json(res, 404, { error: 'Torrent not found' });
+      let keep = !e.keep;
+      try { const b = JSON.parse((await readBody(req, 4096)).toString() || '{}');
+        if (typeof b.keep === 'boolean') keep = b.keep; } catch {}
+      e.keep = keep;
+      saveState();
+      return json(res, 200, { ok: true, keep: e.keep,
+        expiresAt: e.keep ? null : (e.addedAt ? e.addedAt + EXPIRY_MS : null) });
+    }
+    if ((m = /^\/api\/torrents\/([a-f0-9]{40})\/torrent-file$/.exec(p)) && req.method === 'GET') {
+      const e = entry(m[1]);
+      const tf = path.join(DATA_DIR, 'torrents', m[1] + '.torrent');
+      if (!fs.existsSync(tf)) return json(res, 404, { error: '.torrent file not saved yet (metadata still loading)' });
+      const bytes = fs.readFileSync(tf);
+      cors(res);
+      res.writeHead(200, { 'Content-Type': 'application/x-bittorrent',
+        'Content-Disposition': `attachment; filename="${safeName((e && e.name) || m[1])}.torrent"`,
+        'Content-Length': bytes.length, 'Cache-Control': 'private, no-store' });
+      return res.end(bytes);
+    }
     if ((m = /^\/api\/torrents\/([a-f0-9]{40})\/files\/(\d+)\/link$/.exec(p)) && req.method === 'GET') {
       const [, hash, idx] = m;
       const q = signedParams(`file:${hash}:${idx}`);
@@ -411,4 +445,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 server.listen(PORT, HOST, () => console.log(`[seedplay] v${VERSION} on http://${HOST}:${PORT}`));
-for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { saveState(); server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 3000).unref(); });
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { flushState(); server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 3000).unref(); });
