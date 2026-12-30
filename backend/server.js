@@ -1,4 +1,4 @@
-// SeedPlay backend v1.3.4 — single-user torrent download manager for a small VPS.
+// SeedPlay backend v1.3.5 — single-user torrent download manager for a small VPS.
 // Light by design: no transcoding, no database, state in one JSON file.
 import http from 'node:http';
 import fs from 'node:fs';
@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import WebTorrent from 'webtorrent';
 import archiver from 'archiver';
 
-const VERSION = '1.3.4';
+const VERSION = '1.3.5';
 const __dir = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8791);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -16,7 +16,7 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dir, 'data');
 const DOWNLOADS_DIR = process.env.DOWNLOADS_DIR || path.join(__dir, 'downloads');
 const MAX_BYTES = Number(process.env.MAX_TORRENT_GB || 50) * 1024 ** 3;
 const MAX_ACTIVE = Number(process.env.MAX_ACTIVE || 3);
-const EXPIRY_MS = Number(process.env.EXPIRY_DAYS || 7) * 86400e3;
+const EXPIRY_MS = Number(process.env.EXPIRY_DAYS || 1) * 86400e3;
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(path.join(DATA_DIR, 'torrents'), { recursive: true });
